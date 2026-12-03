@@ -1,3 +1,8 @@
+## 1.30.1 - 2026-12-03
+
+### Fixed
+- **Better movie matching for re-released titles**: a movie whose main TMDB release date is a later re-release now still matches the year in its filename, so `Hamilton (2020)` finds the 2020 filmed musical instead of the TV series "Agent Hamilton" and gets its genres. Files without an episode marker now go to a TV match only when it scores clearly better than the movie match.
+
 ## 1.30.0 - 2026-11-27
 
 ### Added

@@ -84,8 +84,10 @@ class TMDBService:
         """
         search = tmdb.Search()
         response = None
+        year_filtered = False
         if year:
             response = search.movie(query=title, year=year)
+            year_filtered = bool(response.get('results'))
             try:
                 res = response.get('results') or []
                 self.logger.info(f"TMDB movie results (with year): count={len(res)} sample={[(r.get('title') or r.get('original_title')) for r in res[:5]]}")
@@ -114,6 +116,11 @@ class TMDBService:
         for item in response['results']:
             rd = item.get('release_date') or ''
             item_year = int(rd[:4]) if rd[:4].isdigit() else None
+            # TMDB's `year` filter matches any release date, not just the primary one, so a
+            # year-filtered hit did release that year (Hamilton: Disney+ 2020, primary 2025).
+            if year_filtered:
+                item_year = year
+            item['matched_year'] = item_year
             score = self._compute_title_score(
                 title, item.get('title') or '', item.get('original_title') or '',
                 year, item_year, item.get('popularity', 0.0), item.get('vote_count', 0),
@@ -142,8 +149,7 @@ class TMDBService:
             title_score = self._compute_title_score(
                 title, result.get('title') or '', result.get('original_title') or '', None, None, 0, 0
             ) - 5.0  # no-year bonus
-            release = (result.get('release_date') or '')[:4]
-            result_year = int(release) if release.isdigit() else None
+            result_year = result.get('matched_year')
             if title_score < 40 or (year and result_year and abs(result_year - year) > 1):
                 self.logger.info(
                     f"TMDB genre lookup: '{result.get('title')}' ({result_year}) too far from "
@@ -256,7 +262,9 @@ class TMDBService:
             tv_score = getattr(self, '_last_match_score', 0.0)
 
         if tv_embed and movie_embed:
-            chosen = tv_embed if tv_score > movie_score else movie_embed
+            # No episode marker: a lone file is usually a movie, so TV has to win clearly
+            # (Hamilton 2020 vs the TV series "Agent Hamilton", original title "Hamilton").
+            chosen = tv_embed if tv_score > movie_score + 10 else movie_embed
             return chosen, chosen is movie_embed
         if tv_embed:
             return tv_embed, False
