@@ -453,7 +453,7 @@ from src.cogs.playback import PlaybackCommands
 from src.cogs.playlist import PlaylistCommands, PlaylistView, SearchResultsView
 from src.cogs.scheduler import Scheduler, PH_TZ, format_schedule_time
 from src.cogs.watch import WatchCommands, _write_env_watch_folders, build_watch_remove_picker
-from src.cogs.stats import StatsCommands, build_stats_message
+from src.cogs.stats import StatsCommands, build_history_message, build_stats_message, build_watched_message
 from src.version import __version__
 from changelog_helper import parse_changelog, whats_new
 from src.config import get_watch_folders_from_env
@@ -798,6 +798,8 @@ def _register_app_command_groups() -> None:
         request_group,
         root_help,
         root_stats,
+        root_history,
+        root_watched,
     ]
     for group in groups:
         try:
@@ -1688,6 +1690,8 @@ async def controls(ctx):
 `{prefix}unschedule <number>` - Remove all schedules for a movie number
     `{prefix}privacy` - Show data use and privacy statement
 `{prefix}stats` - Show the watch leaderboard
+`{prefix}history [@user]` - List everything someone watched (default: you)
+`{prefix}watched [@user]` - Show someone's latest titles as a poster grid
         """
         embed.add_field(name="ℹ️ Status & Scheduling", value=status_commands, inline=False)
 
@@ -2410,7 +2414,7 @@ def _build_system_help_embed() -> discord.Embed:
         ),
         inline=False,
     )
-    embed.add_field(name="Watch leaderboard", value="• `/stats`", inline=False)
+    embed.add_field(name="Watch leaderboard", value="• `/stats`\n• `/history [user]`\n• `/watched [user]`", inline=False)
     if getattr(Config, 'ENABLE_PREFIX_COMMANDS', True):
         embed.add_field(
             name="Prefix mode",
@@ -2442,6 +2446,22 @@ async def root_stats(interaction: discord.Interaction):
     # A fresh poster grid downloads posters, which can take longer than Discord's 3 s reply window
     await interaction.response.defer()
     await interaction.followup.send(**await build_stats_message(stats_service))
+
+
+@bot.tree.command(name="history", description="List everything someone watched, newest first")
+@app_commands.describe(user="Whose history (default: you)")
+@app_commands.guild_only()
+async def root_history(interaction: discord.Interaction, user: Optional[discord.Member] = None):
+    await interaction.response.send_message(**build_history_message(stats_service, user or interaction.user))
+
+
+@bot.tree.command(name="watched", description="Show someone's latest titles as a poster grid")
+@app_commands.describe(user="Whose titles (default: you)")
+@app_commands.guild_only()
+async def root_watched(interaction: discord.Interaction, user: Optional[discord.Member] = None):
+    # Poster lookups and downloads can outlast Discord's 3 s reply window
+    await interaction.response.defer()
+    await interaction.followup.send(**await build_watched_message(stats_service, user or interaction.user, tmdb_service))
 
 
 @system_group.command(name="version", description="Show CtrlVee version and configuration summary")

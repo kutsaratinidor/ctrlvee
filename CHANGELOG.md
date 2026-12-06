@@ -1,3 +1,9 @@
+## 1.31.0 - 2026-12-06
+
+### Added
+- **Watch history**: `/history [user]` (or `!history [@user]`) lists everything someone watched, newest first, 10 a page: hours in the room, date, and ✅ for finished movies. The last 100 titles per person are kept in `watch_stats_history.json`, rebuilt on first start from the Recently Watched list and the leaderboard's finished and part-watched titles.
+- **Watched grid**: `/watched [user]` (or `!watched [@user]`) shows someone's latest 16 titles over a poster grid, up to 4x4.
+
 ## 1.30.1 - 2026-12-03
 
 ### Fixed

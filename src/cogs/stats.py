@@ -131,6 +131,110 @@ async def build_stats_message(stats) -> dict:
     return {"embeds": [board, card], "file": discord.File(io.BytesIO(jpeg), filename=GRID_FILENAME)}
 
 
+HISTORY_PAGE = 10
+WATCHED_MAX = 16  # /watched grid: up to 4x4
+WATCHED_FILENAME = "watched.jpg"
+
+
+def _history_line(rank: int, entry: dict) -> str:
+    hours = f" — {entry['seconds'] / 3600:.1f} h" if entry["seconds"] else ""
+    when = f" · <t:{entry['last']}:d>" if entry.get("last") else ""
+    return f"{_recent_line(rank, entry)}{hours}{when}{' ✅' if entry.get('finished') else ''}"
+
+
+def history_embed(name: str, entries: list, page: int) -> discord.Embed:
+    pages = max(1, -(-len(entries) // HISTORY_PAGE))
+    start = page * HISTORY_PAGE
+    embed = discord.Embed(
+        title=f"📜 {discord.utils.escape_markdown(name)}'s Watch History",
+        description="\n".join(
+            _history_line(rank, e) for rank, e in enumerate(entries[start:start + HISTORY_PAGE], start + 1)
+        ) or "Nothing watched yet.",
+        color=discord.Color.blurple(),
+    )
+    if entries:
+        embed.set_footer(text=f"Page {page + 1}/{pages} · {len(entries)} titles · ✅ finished")
+    return embed
+
+
+class HistoryView(discord.ui.View):
+    """Prev/next buttons over a history."""
+
+    def __init__(self, name: str, entries: list):
+        super().__init__(timeout=300)
+        self.name, self.entries, self.page = name, entries, 0
+        self.pages = max(1, -(-len(entries) // HISTORY_PAGE))
+        self._sync()
+
+    def _sync(self):
+        self.prev.disabled = self.page == 0
+        self.next.disabled = self.page >= self.pages - 1
+
+    async def _show(self, interaction: discord.Interaction, step: int):
+        self.page = min(max(self.page + step, 0), self.pages - 1)
+        self._sync()
+        await interaction.response.edit_message(embed=history_embed(self.name, self.entries, self.page), view=self)
+
+    @discord.ui.button(label="◀", style=discord.ButtonStyle.secondary)
+    async def prev(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._show(interaction, -1)
+
+    @discord.ui.button(label="▶", style=discord.ButtonStyle.secondary)
+    async def next(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._show(interaction, 1)
+
+
+def _display_name(user) -> str:
+    return getattr(user, "display_name", None) or str(user)
+
+
+def build_history_message(stats, user) -> dict:
+    """Keyword arguments for send(): `user`'s whole history, newest first, 10 a page."""
+    entries = stats.user_history(user.id)
+    message = {"embed": history_embed(_display_name(user), entries, 0)}
+    if len(entries) > HISTORY_PAGE:
+        message["view"] = HistoryView(_display_name(user), entries)
+    return message
+
+
+async def build_watched_message(stats, user, tmdb=None) -> dict:
+    """Keyword arguments for send(): `user`'s latest WATCHED_MAX titles over a poster grid,
+    like the /stats Recently Watched card. Missing posters are looked up on TMDB first."""
+    recent = stats.user_history(user.id)[:WATCHED_MAX]
+    # ponytail: no hourly retry like the /stats grid; a title TMDB missed once stays a grey tile
+    missing = [e for e in recent if "poster" not in e] if tmdb else []
+
+    async def look_up(entry):
+        # A line rebuilt from the ladder file has no uri; its episode tells TMDB it's a show
+        item = entry if entry.get("uri") or not entry.get("episode") else {"name": f"{entry['name']} {entry['episode']}"}
+        try:
+            return await asyncio.to_thread(tmdb_card, tmdb, item)
+        except Exception:
+            logger.exception("Poster lookup failed")
+            return {"poster": None}
+
+    for entry, found in zip(missing, await asyncio.gather(*map(look_up, missing))):
+        entry.update(found)
+        stats.set_history_poster(user.id, entry["key"], found)
+    if missing:
+        stats.save()
+    card = discord.Embed(
+        title=f"🎬 Recently Watched by {discord.utils.escape_markdown(_display_name(user))}",
+        description="\n".join(_recent_line(rank, e) for rank, e in enumerate(recent, 1)) or "Nothing watched yet.",
+        color=discord.Color.blurple(),
+    )
+    if not any(e.get("poster") for e in recent):
+        return {"embed": card}
+    try:
+        from ..utils import poster_grid
+        jpeg, _ = await asyncio.to_thread(poster_grid.render, [(e.get("title") or e["name"], e.get("poster")) for e in recent])
+    except Exception:
+        logger.exception("Watched poster grid failed; sending the list without it")
+        return {"embed": card}
+    card.set_image(url=f"attachment://{WATCHED_FILENAME}")
+    return {"embed": card, "file": discord.File(io.BytesIO(jpeg), filename=WATCHED_FILENAME)}
+
+
 def announce_time() -> dtime | None:
     """STATS_ANNOUNCE_TIME as a Philippines-time time of day, or None when it's off or invalid."""
     raw = Config.STATS_ANNOUNCE_TIME
@@ -276,4 +380,18 @@ class StatsCommands(commands.Cog):
         """Show the watch leaderboard."""
         async with ctx.typing():
             message = await build_stats_message(self.stats)
+        await ctx.send(**message)
+
+    @commands.command(name="history")
+    @commands.guild_only()
+    async def history_cmd(self, ctx: commands.Context, member: discord.Member = None):
+        """List everything someone watched, newest first (default: you)."""
+        await ctx.send(**build_history_message(self.stats, member or ctx.author))
+
+    @commands.command(name="watched")
+    @commands.guild_only()
+    async def watched_cmd(self, ctx: commands.Context, member: discord.Member = None):
+        """Show someone's latest titles over a poster grid (default: you)."""
+        async with ctx.typing():
+            message = await build_watched_message(self.stats, member or ctx.author, self.tmdb)
         await ctx.send(**message)

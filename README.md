@@ -397,6 +397,8 @@ Scheduling commands need an allowed role, but you don't need to be in the voice 
 - `!changelog` (aliases: `changes`, `whatsnew`)
 - `!controls`
 - `!stats` (alias: `leaderboard`), or `/stats` — open to everyone
+- `!history [@user]`, or `/history [user]` — open to everyone; defaults to you
+- `!watched [@user]`, or `/watched [user]` — open to everyone; defaults to you
 
 ### Watch Leaderboard
 
@@ -409,6 +411,12 @@ To keep an account off the board, such as the one you stream from, add its Disco
 Those same accounts count as nobody for idle shuffle: once only bots and `STATS_EXCLUDED_USER_IDS` have been in the voice room for `IDLE_SHUFFLE_MINUTES` (default 10, `0` turns it off), the bot turns shuffle back on and posts a short note in the command channel. It leaves shuffle alone while a soft queue is pending, since that queue restores shuffle itself.
 
 Below the ladders, a Recently Watched card lists the last titles people actually watched over one image of their TMDB posters, in the same order. The grid grows with what's been watched (1, 2x1, 2x2, 3x2, 3x3) up to `STATS_POSTER_GRID_MAX` posters across and down (default 3, so 9 titles; 1-4 allowed). A title with no poster gets a grey tile with its name. The image is drawn with Pillow; if that fails, the card falls back to Discord's own 4-poster layout. A poster TMDB couldn't find is tried again every hour, on the 30-second updates that run while something is playing. A title is listed once someone other than the excluded accounts has been in the room for 5 minutes of it, so playback to an empty room (or just the streamer) never shows up. Episodes of the same show and season share one line showing the latest episode. The list is kept in `watch_stats_recent.json`: the last 20 titles, where titles under the 5 minutes are dropped first, so they never push watched ones off the grid.
+
+`/history` and `!history` list everything one person watched, newest first, 10 a page with ◀ ▶ buttons: title (linked to TMDB once known), latest episode for a show, hours they were in the room for it, the date, and ✅ for a movie they finished. A title is listed once the person has been in the room for 5 minutes of it, and episodes of one show and season share a line. Each person keeps their last 100 titles in `watch_stats_history.json`. `STATS_EXCLUDED_USER_IDS` accounts have no history.
+
+`/watched` and `!watched` show that person's latest 16 titles as a poster grid (up to 4x4), like the Recently Watched card. Missing posters are looked up on TMDB when the command runs and kept; a title TMDB can't find stays a grey tile.
+
+The first start with history rebuilds it from what's already stored: the Recently Watched list (with dates and time), then each person's finished and part-watched titles from `watch_stats.json` that the list no longer holds. Those have no date, and finished ones show no hours, since their minutes aren't kept once finished. To rebuild again, stop the bot and delete `watch_stats_history.json`.
 
 So people know the board exists, the bot posts it to `WATCH_ANNOUNCE_CHANNEL_ID` once a day at `STATS_ANNOUNCE_TIME` (HH:MM, Philippines time, default `20:00`), with a reminder that `/stats` works anytime. It's a fixed time of day rather than an interval, so restarting the bot doesn't move it. Nothing is posted until someone has watch time. Set `STATS_ANNOUNCE_TIME=off` to turn it off.
 

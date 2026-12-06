@@ -3,12 +3,15 @@ import logging
 import os
 import time
 
+from ..utils.media_utils import MediaUtils
+
 logger = logging.getLogger(__name__)
 
 FINISHED_FRACTION = 0.85  # Share of the runtime a viewer must see; leaves room for credits
 BUCKET_SECONDS = 60
 RECENT_MIN_SECONDS = 300  # Room time before a title counts as viewed, so a channel-hop doesn't list it
 RECENT_KEEP = 20
+HISTORY_KEEP = 100  # Titles kept per person for /history
 POSTER_RETRY_SECONDS = 3600  # TMDB returns nothing on errors as well as on no match, so try again later
 
 
@@ -28,6 +31,11 @@ class StatsService:
             for user_id, viewer in entry["viewers"].items():
                 if isinstance(viewer, str):
                     entry["viewers"][user_id] = {"name": viewer, "seconds": total}
+        self.history_path = f"{os.path.splitext(path)[0]}_history.json"
+        self.history = self._load(self.history_path, None)
+        if self.history is None:
+            self.history = {}
+            self._seed_history()
 
     @staticmethod
     def _load(path: str, empty):
@@ -43,7 +51,7 @@ class StatsService:
             return empty
 
     def save(self) -> None:
-        for path, data in ((self.path, self.users), (self.recent_path, self.recent)):
+        for path, data in ((self.path, self.users), (self.recent_path, self.recent), (self.history_path, self.history)):
             tmp_path = f"{path}.tmp"
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(data, f)
@@ -70,6 +78,7 @@ class StatsService:
             viewer = entry["viewers"].setdefault(user_id, {"name": viewer_name, "seconds": 0})
             viewer["name"] = viewer_name
             viewer["seconds"] += seconds
+            self._add_history(user_id, entry, seconds)
         while len(self.recent) > RECENT_KEEP:
             # Drop the oldest title nobody really watched before any that was, so channel-hops
             # can't push viewed titles off the grid. The newest may still be counting up to it.
@@ -77,6 +86,74 @@ class StatsService:
                 (e for e in reversed(self.recent[1:]) if not self.is_viewed(e)), self.recent[-1]
             ))
         return entry
+
+    def _seed_history(self) -> None:
+        """First run with history: rebuild it from what's already kept. The recent list has
+        dates and per-viewer time, so it goes on top, oldest first so the newest ends up first.
+        Then each person's finished and part-watched titles from the ladder file that the
+        recent list no longer holds, with no date. Delete the history file to run this again."""
+        for entry in reversed(self.recent):
+            for user_id, viewer in entry["viewers"].items():
+                self._add_history(user_id, entry, viewer["seconds"])
+        for user_id, user in self.users.items():
+            titles = self.history.setdefault(user_id, [])
+            # Finished first: a title moves there from progress, so it's the older of the two
+            seen = [(k, None) for k in user.get("finished", [])]
+            seen += [(k, len(minutes) * BUCKET_SECONDS) for k, minutes in user.get("progress", {}).items()]
+            for stats_key, seconds in seen:
+                key, name, episode = self._key_view(stats_key)
+                mine = next((h for h in titles if h["key"] == key), None)
+                if mine is None and len(titles) < HISTORY_KEEP:
+                    # ponytail: an episode's show name is re-parsed from the lowercased key, so a
+                    # show whose punctuation parses differently may get a second line
+                    titles.append(mine := {"key": key, "name": name, "episode": episode, "seconds": 0})
+                if mine is not None and seconds and "last" not in mine:
+                    mine["seconds"] += seconds  # episodes of one season add up on one line
+                if mine is not None and seconds is None:
+                    mine["seen"] = True  # its minutes are gone once finished, so list it without them
+
+    @staticmethod
+    def _key_view(stats_key: str) -> tuple[str, str, str | None]:
+        """(history key, name, episode label) for a ladder key such as "heat|1995" or
+        "the office s02e03|": the same grouping the recent list uses, from the key alone."""
+        title, _, year = stats_key.partition("|")
+        show, season, episode, _ = MediaUtils.parse_tv_filename(title)
+        if show and episode:
+            return f"tv|{show.lower()}|{season}", show.title(), f"S{int(season or 0):02d}E{int(episode):02d}"
+        name = title.title()
+        return stats_key, f"{name} ({year})" if year else name, None
+
+    def _add_history(self, user_id: str, entry: dict, seconds: int) -> None:
+        """Move `entry`'s title to the top of the person's history and add `seconds` to it.
+        Title, link, poster and uri come along once the recent entry has them."""
+        titles = self.history.setdefault(user_id, [])
+        mine = next((h for h in titles if h["key"] == entry["key"]), None)
+        if mine is None:
+            mine = {"key": entry["key"], "seconds": 0}
+        else:
+            titles.remove(mine)
+        titles.insert(0, mine)
+        mine.update({k: entry[k] for k in ("name", "episode", "last", "title", "url", "poster", "uri") if k in entry})
+        mine["seconds"] += seconds
+        del titles[HISTORY_KEEP:]
+
+    def user_history(self, user_id) -> list:
+        """The person's titles, newest first, that they were in the room for RECENT_MIN_SECONDS of.
+        Empty for excluded accounts. A movie they finished carries "finished": True."""
+        user_id = str(user_id)
+        if user_id in self.excluded:
+            return []
+        finished = set(self.users.get(user_id, {}).get("finished", ()))
+        return [
+            {**h, "finished": h["key"] in finished}
+            for h in self.history.get(user_id, []) if h["seconds"] >= RECENT_MIN_SECONDS or h.get("seen")
+        ]
+
+    def set_history_poster(self, user_id, key: str, card: dict) -> None:
+        """Store a TMDB card (title, url, poster) on the person's history entry for `key`."""
+        mine = next((h for h in self.history.get(str(user_id), []) if h["key"] == key), None)
+        if mine is not None:
+            mine.update(card)
 
     def is_viewed(self, entry: dict) -> bool:
         """Someone not excluded has been in the room for RECENT_MIN_SECONDS of it."""

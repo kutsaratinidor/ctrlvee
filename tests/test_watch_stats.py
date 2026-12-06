@@ -142,6 +142,7 @@ def main():
     check_tick()
     check_poster_grid()
     check_daily_announcement()
+    check_history()
 
     # An upgraded file is the same title; another year or episode is not
     assert stats_title_key(_leaf("Heat (1995) 720p.mkv")) == stats_title_key(_leaf("Heat.1995.2160p.UHD.BluRay.x265.mkv"))
@@ -429,6 +430,80 @@ def check_daily_announcement():
     with mock.patch.object(Config, "ENABLE_SLASH_COMMANDS", False), mock.patch.object(Config, "DISCORD_COMMAND_PREFIX", "?"):
         assert "`?stats`" in stats_cog._announce_text()
 
+
+
+def check_history():
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.object(poster_grid.requests, "get", _Downloads()):
+        path = os.path.join(tmp, "stats.json")
+        # First load rebuilds history: the recent list (dated) on top, newest first, then
+        # ladder-file titles it no longer holds. Finished ones are listed without minutes;
+        # part-watched ones need 5 minutes; episodes of a season share a line.
+        with open(os.path.join(tmp, "stats_recent.json"), "w", encoding="utf-8") as f:
+            json.dump([
+                {"key": "b|", "name": "B", "last": 2, "viewers": {"1": {"name": "Ann", "seconds": 600}}},
+                {"key": "a|", "name": "A", "last": 1, "viewers": {"1": {"name": "Ann", "seconds": 600}}},
+            ], f)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"1": {"name": "Ann", "seconds": 0, "finished": ["heat|1995", "the office s02e01|"],
+                             "progress": {"a|": [0] * 20, "alien|1979": [0, 1], "the office s02e02|": [0] * 6,
+                                          "speed racer|2008": [0] * 5}}}, f)
+        stats = StatsService(path, excluded=[9])
+        ann = stats.user_history(1)
+        assert [(h["name"], h.get("episode"), h["seconds"], h["finished"]) for h in ann] == [
+            ("B", None, 600, False), ("A", None, 600, False), ("Heat (1995)", None, 0, True),
+            ("The Office", "S02E01", 360, False), ("Speed Racer (2008)", None, 300, False)]
+        assert stats_cog._history_line(3, ann[2]) == "**3.** Heat (1995) ✅"
+        assert stats_cog._history_line(1, ann[0]) == "**1.** B — 0.2 h · <t:2:d>"
+
+        # Each viewer gets their own line; a drop-in under 5 minutes is hidden; a rewatch moves up
+        heat = view_info(_leaf("Heat (1995).mkv"))
+        stats.record_view(*heat, {1: "Ann", 2: "Bob", 9: "Streamer"}, 300)
+        stats.record_view(*view_info(_leaf("Alien (1979).mkv")), {2: "Bob"}, 60)
+        assert [h["name"] for h in stats.user_history(1)][:3] == ["Heat (1995)", "B", "A"]
+        assert [h["name"] for h in stats.user_history(2)] == ["Heat (1995)"]
+        assert stats.user_history(9) == [] and "9" not in stats.history
+
+        # History survives a restart (no second rebuild) and is capped
+        stats.save()
+        stats = StatsService(path)
+        assert stats.user_history(1)[0]["seconds"] == 300
+        for n in range(105):
+            stats.record_view(f"k{n}|", f"T{n}", None, {3: "Cy"}, 300)
+        assert len(stats.history["3"]) == 100 and stats.history["3"][0]["key"] == "k104|"
+
+        # /history: the full list, 10 a page with buttons, no grid
+        cy = types.SimpleNamespace(id=3, display_name="Cy")
+        async def history(user):  # a discord View needs a running event loop, as in the bot
+            return stats_cog.build_history_message(stats, user)
+        message = asyncio.run(history(cy))
+        embed, view = message["embed"], message["view"]
+        assert set(message) == {"embed", "view"} and embed.title == "📜 Cy's Watch History"
+        assert embed.description.startswith("**1.** T104 — 0.1 h") and embed.description.count("\n") == 9
+        assert embed.footer.text.startswith("Page 1/10 · 100 titles") and view.prev.disabled and not view.next.disabled
+        assert stats_cog.history_embed("Cy", view.entries, 9).description.startswith("**91.** T14")
+
+        # /watched: the latest 16 over a 4x4 grid; posters looked up once, for those only
+        lookups = []
+        def card(tmdb, item):
+            lookups.append(item["name"])
+            return {"title": item["name"].upper(), "poster": "https://image.tmdb.org/t/p/w500/x.jpg"}
+        with mock.patch.object(stats_cog, "tmdb_card", card):
+            message = asyncio.run(stats_cog.build_watched_message(stats, cy, mock.Mock()))
+            assert len(lookups) == 16 and lookups[0] == "T104"
+            asyncio.run(stats_cog.build_watched_message(stats, cy, mock.Mock()))
+            assert len(lookups) == 16
+            # A rebuilt TV line has no uri, so its episode goes along to the lookup
+            asyncio.run(stats_cog.build_watched_message(stats, types.SimpleNamespace(id=1, display_name="Ann"), mock.Mock()))
+            assert "The Office S02E01" in lookups
+        embed = message["embed"]
+        assert embed.title == "🎬 Recently Watched by Cy" and embed.description.count("\n") == 15
+        assert embed.description.startswith("**1.** T104") and message["file"].filename == "watched.jpg"
+        assert Image.open(message["file"].fp).size == (4 * 200 + 5 * 6, 4 * 300 + 5 * 6)
+
+        # Nobody's watched anything: short cards, no buttons or image
+        eve = types.SimpleNamespace(id=5, display_name="Eve")
+        assert set(asyncio.run(history(eve))) == {"embed"}
+        assert asyncio.run(stats_cog.build_watched_message(stats, eve))["embed"].description == "Nothing watched yet."
 
 if __name__ == "__main__":
     main()
