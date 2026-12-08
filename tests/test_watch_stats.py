@@ -279,10 +279,13 @@ def check_recently_viewed():
     assert tmdb_card(tmdb, _leaf("Show.Name.S02E03.mkv"))["poster"] == "t"
     tmdb.get_movie_metadata.assert_not_called()
     assert tmdb.get_tv_metadata.call_args.args[:2] == ("Show Name", 2)
-    # A special with no episode number: both are looked up and the better TV score wins
-    tmdb = _tmdb(movie=(_card("Heat", "m"), 90.0), tv=(_card("Show", "t"), 95.0))
+    # A special with no episode number: both are looked up, and TV wins only by over 10 points
+    tmdb = _tmdb(movie=(_card("Heat", "m"), 80.0), tv=(_card("Show", "t"), 95.0))
     assert tmdb_card(tmdb, _leaf("Show.Name.Christmas.Special.mkv"))["poster"] == "t"
     assert tmdb.get_movie_metadata.call_count == tmdb.get_tv_metadata.call_count == 1
+    # A close call goes to the movie (Hamilton 2020 vs the series "Agent Hamilton")
+    close = _tmdb(movie=(_card("Hamilton", "m"), 90.0), tv=(_card("Agent Hamilton", "t"), 95.0))
+    assert tmdb_card(close, _leaf("Hamilton (2020).mkv"))["poster"] == "m"
     movie_wins = _tmdb(movie=(_card("Heat", "m"), 95.0), tv=(_card("Heat", "t"), 40.0))
     assert tmdb_card(movie_wins, _leaf("Heat (1995).mkv"))["poster"] == "m"
     # No movie match at all falls back to a TV lookup by the title

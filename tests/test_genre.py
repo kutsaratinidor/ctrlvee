@@ -236,8 +236,9 @@ def check_tmdb_genres():
         return_value={"genres": [{"id": 28, "name": "Action"}, {"id": 80, "name": "Crime"}]})))
 
     def best(title, release, genre_ids=(80, 28, 999), original=""):
-        return mock.Mock(return_value=(90.0, {"title": title, "original_title": original,
-                                              "release_date": release, "genre_ids": list(genre_ids)}))
+        # matched_year: set by the real _find_best_movie_result (the release date's year here)
+        return mock.Mock(return_value=(90.0, {"title": title, "original_title": original, "release_date": release,
+                                              "matched_year": int(release[:4]), "genre_ids": list(genre_ids)}))
 
     with mock.patch.object(tmdb_mod.tmdb, "Genres", genres_api):
         service._find_best_movie_result = best("Heat", "1995-12-15")

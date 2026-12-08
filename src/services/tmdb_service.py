@@ -242,7 +242,8 @@ class TMDBService:
         """(embed, is_movie) for a playlist file, picked the way Now Playing does.
 
         An explicit episode marker (S01E02 / 1x02) goes straight to TV. Otherwise both
-        movie and TV are looked up and the better match score wins, with a plain TV
+        movie and TV are looked up and the movie wins unless TV scores over 10 points
+        higher, with a plain TV
         lookup by the movie title as the last resort.
         """
         from ..utils.media_utils import MediaUtils
