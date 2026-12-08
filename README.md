@@ -88,6 +88,34 @@ cp template.env .env
 python bot.py
 ```
 
+### Run as a Service (Linux, systemd)
+
+To keep the bot running after you log out, start it on boot, and bring it back after `/admin upgrade`, run it under systemd. A sample unit is in `scripts/ctrlvee.service`:
+
+```bash
+sudo cp scripts/ctrlvee.service /etc/systemd/system/ctrlvee.service
+sudo nano /etc/systemd/system/ctrlvee.service   # set User, WorkingDirectory and ExecStart
+sudo systemctl daemon-reload
+sudo systemctl enable --now ctrlvee
+```
+
+- `User` must be an account that exists and owns the checkout and `.venv`; a missing one fails with `status=217/USER`.
+- `ExecStart` points at the venv's Python, so there's no need to activate the venv.
+- `WorkingDirectory` is the checkout: `.env` is read from there and the bot's JSON files are written there.
+- Keep `Restart=always`: `/admin upgrade` exits cleanly, and `on-failure` would leave the bot stopped.
+
+Logs go to the systemd journal:
+
+```bash
+journalctl -u ctrlvee -f                    # follow live
+journalctl -u ctrlvee --since "1 hour ago"
+journalctl -u ctrlvee -p err                # errors only
+systemctl status ctrlvee                    # running or not, plus the last lines
+sudo systemctl restart ctrlvee              # restart; use stop to keep it down
+```
+
+Add yourself to the `systemd-journal` group to read logs without `sudo`. If the logs vanish on reboot, the journal is in memory only; `sudo mkdir -p /var/log/journal && sudo systemctl restart systemd-journald` keeps them on disk.
+
 ## VLC Setup
 
 Enable VLC's web interface before running the bot:
@@ -159,7 +187,7 @@ Owner slash maintenance commands:
 
 - `/admin cleanup-playlist` removes missing files from VLC playlist entries.
 - `/admin show-config` shows a human-readable config overview for the current server (resolves channel/role IDs to names; owner-only).
-- `/admin upgrade` runs `git pull` on the bot's checkout (fast-forward only), installs `requirements.txt` if it changed, and restarts the bot on the new code (owner-only). The bot only exits; run it under a process manager (systemd on Linux, NSSM on Windows) so it starts again, otherwise it stays down until started by hand. A failed pull or install leaves the current version running.
+- `/admin upgrade` runs `git pull` on the bot's checkout (fast-forward only), installs `requirements.txt` if it changed, and restarts the bot on the new code (owner-only). The bot only exits; run it under a process manager (systemd on Linux, see [Run as a Service](#run-as-a-service-linux-systemd); NSSM on Windows) so it starts again, otherwise it stays down until started by hand. A failed pull or install leaves the current version running.
 - `/admin reconnect-voice` forces an immediate voice channel reconnect attempt without restarting the bot process (owner-only).
 - `/system clear-global-slash` performs one-time global slash cleanup in dev-guild mode.
 

@@ -1,0 +1,22 @@
+# Sample systemd unit for running CtrlVee as a service (Debian, Ubuntu, other systemd Linux).
+# Copy to /etc/systemd/system/ctrlvee.service, change User and both paths, then:
+#   sudo systemctl daemon-reload && sudo systemctl enable --now ctrlvee
+[Unit]
+Description=CtrlVee Discord bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# An existing account that owns the checkout and .venv (/admin upgrade runs git pull and pip as it)
+User=youruser
+# .env and the bot's JSON files are read and written here
+WorkingDirectory=/home/youruser/ctrlvee
+# The venv's own python uses the venv's packages; no need to activate it
+ExecStart=/home/youruser/ctrlvee/.venv/bin/python bot.py
+# always, not on-failure: /admin upgrade exits cleanly and relies on this to come back
+Restart=always
+RestartSec=5
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
