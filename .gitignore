@@ -74,7 +74,8 @@ genre_cache.json
 /graphify-out/
 
 # /brag launch-video output — regenerable (run /brag).
-/brag-output/
+/brag-output*/
+/screenshots/brag-record.mp4
 
 # Local agent/tool files — not committed.
 /.ignore
