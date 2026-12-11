@@ -1,3 +1,11 @@
+## 1.34.1 - 2026-12-11
+
+### Fixed
+- **Status page on some VLC builds**: the dashboard status page failed with an error when VLC reported the volume as a decimal (e.g. `302.0`). It now reads VLC's numbers either way.
+
+### Changed
+- **Streamer left out of the dashboard's room list**: the status page's voice-room watchers now skip `STATS_EXCLUDED_USER_IDS`, like the watch stats, so the streaming account isn't listed as watching.
+
 ## 1.34.0 - 2026-12-11
 
 ### Added

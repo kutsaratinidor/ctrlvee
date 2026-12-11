@@ -103,7 +103,8 @@ def check_now_playing_details():
     assert embed_info(tv)["release"] == "2005-03-24" and embed_info(tv)["overview"] is None
     assert embed_info(None) == {}
 
-    status = ET.fromstring("<root><state>playing</state><time>60</time><length>600</length></root>")
+    # Some VLC builds send decimals (volume 302.0 broke the page on two nodes)
+    status = ET.fromstring("<root><state>playing</state><time>60</time><length>600</length><volume>302.0</volume></root>")
     playlist = ET.fromstring('<node><leaf name="Heat (1995).mkv" uri="file:///m/Heat%20(1995).mkv" current="current"/></node>')
     lookup = mock.Mock(return_value=(embed, True))
     bot._now_playing_tmdb[:] = [None, {}]
@@ -115,8 +116,19 @@ def check_now_playing_details():
         first = asyncio.run(bot._collect_status())
         asyncio.run(bot._collect_status())
         assert first["now_playing"]["tmdb"] == info and first["now_playing"]["title"] == "Heat (1995)"
+        assert (first["now_playing"]["volume"], first["now_playing"]["position_s"]) == (302, 60)
         # Without the playback cog loaded, the file name from the uri is what's looked up
         assert lookup.call_count == 1 and lookup.call_args.args == ("file:///m/Heat (1995).mkv", "file:///m/Heat%20(1995).mkv")
+
+        # The voice room leaves out bots and STATS_EXCLUDED_USER_IDS (the streaming account)
+        room = mock.Mock(spec=discord.VoiceChannel)
+        room.name, room.guild = "Cinema", types.SimpleNamespace(name="Movie Night")
+        room.members = [types.SimpleNamespace(id=1, display_name="Ann", bot=False),
+                        types.SimpleNamespace(id=9, display_name="Streamer", bot=False),
+                        types.SimpleNamespace(id=5, display_name="CtrlVee", bot=True)]
+        with mock.patch.object(bot.bot, "get_channel", lambda cid: room), \
+             mock.patch.object(bot.Config, "STATS_EXCLUDED_USER_IDS", [9]):
+            assert asyncio.run(bot._collect_status())["voice_room"] == {"channel": "Cinema", "watchers": ["Ann"]}
 
         # Another file: looked up again; no match: no tmdb block
         playlist.find("leaf").set("uri", "file:///m/Unknown.mkv")

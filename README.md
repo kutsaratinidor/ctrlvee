@@ -138,7 +138,7 @@ The response holds:
 - `health`: `ok` overall, plus VLC, voice connection and watch-folder scanner each as `ok`, `down`/`stopped` or `off`
 - `now_playing`: state, title, episode, position and length in seconds, volume, shuffle, playback rate, and `tmdb` when TMDB matched the file: title, link, poster, plot, release date, runtime, rating and genres. It's the same match as the Now Playing announcement, looked up once per file
 - `playlist_size`, `queue` (the soft queue in order) and `schedules` (soonest first, Philippines time)
-- `voice_room`: the voice channel and the display names of people in it
+- `voice_room`: the voice channel and the display names of people in it, leaving out bots and `STATS_EXCLUDED_USER_IDS` (the streaming account), as the watch stats do
 - `recently_watched`: the last 5 titles from the `/stats` Recently Watched list
 - `host`: CPU, load, memory, free disk, host uptime and the bot's own memory, as on `/system status`
 - `recent_errors`: the last 20 warnings and errors since the bot started, newest first, with values like `api_key=` and `token=` masked

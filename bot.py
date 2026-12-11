@@ -1801,6 +1801,14 @@ async def version(ctx):
     await ctx.send(embed=embed)
 
 
+def _vlc_int(status, tag: str) -> int:
+    """A whole number from VLC's status.xml. Some VLC builds send decimals (volume 302.0)."""
+    try:
+        return int(float(status.findtext(tag) or 0))
+    except ValueError:
+        return 0
+
+
 async def _now_playing_details(item) -> dict:
     """TMDB details for the playing file, matched the way Now Playing announcements are.
     Looked up once per file, so polls every 30 s don't each call TMDB."""
@@ -1867,9 +1875,9 @@ async def _collect_status(full: bool = True) -> dict:
             "state": vlc_status.findtext("state"),
             "title": title,
             "episode": episode,
-            "position_s": int(vlc_status.findtext("time") or 0),
-            "length_s": int(vlc_status.findtext("length") or 0),
-            "volume": int(vlc_status.findtext("volume") or 0),
+            "position_s": _vlc_int(vlc_status, "time"),
+            "length_s": _vlc_int(vlc_status, "length"),
+            "volume": _vlc_int(vlc_status, "volume"),
             "shuffle": vlc_status.findtext("random") == "true",
             "rate": float(vlc_status.findtext("rate") or 1),
         }
@@ -1895,7 +1903,11 @@ async def _collect_status(full: bool = True) -> dict:
         ],
         "voice_room": {
             "channel": room.name,
-            "watchers": [m.display_name for m in room.members if not m.bot],
+            # Like the watch stats: no bots, no STATS_EXCLUDED_USER_IDS (the streaming account)
+            "watchers": [
+                m.display_name for m in room.members
+                if not m.bot and m.id not in Config.STATS_EXCLUDED_USER_IDS
+            ],
         } if room else None,
         "recently_watched": [
             {"title": e.get("title") or e["name"], "episode": e.get("episode"), "last": e.get("last")}
