@@ -8,6 +8,7 @@ import json
 import time
 from datetime import datetime, timezone
 from typing import Optional
+from urllib.parse import unquote
 from src.config import Config
 from discord.ext import commands
 import discord
@@ -64,6 +65,7 @@ command_prefix = Config.DISCORD_COMMAND_PREFIX if getattr(Config, 'ENABLE_PREFIX
 bot = commands.Bot(command_prefix=command_prefix, intents=intents)
 _STARTED = time.monotonic()  # for the uptime in /system status
 _status_runner = None  # the status page's web server, while it runs
+_now_playing_tmdb = [None, {}]  # (file uri, TMDB details) of the last file the status page looked up
 
 # Initialize services
 from src.services.vlc_controller import VLCController
@@ -458,7 +460,7 @@ _autosave_stop = threading.Event()
 # Import cogs
 from src.cogs.playback import PlaybackCommands
 from src.cogs.playlist import PlaylistCommands, PlaylistView, SearchResultsView
-from src.cogs.scheduler import Scheduler, PH_TZ, format_schedule_time
+from src.cogs.scheduler import Scheduler, PH_TZ, embed_info, format_schedule_time
 from src.cogs.watch import WatchCommands, _write_env_watch_folders, build_watch_remove_picker
 from src.cogs.stats import StatsCommands, build_history_message, build_stats_message, build_watched_message, view_info
 from src.version import __version__
@@ -1799,6 +1801,24 @@ async def version(ctx):
     await ctx.send(embed=embed)
 
 
+async def _now_playing_details(item) -> dict:
+    """TMDB details for the playing file, matched the way Now Playing announcements are.
+    Looked up once per file, so polls every 30 s don't each call TMDB."""
+    uri = item.get("uri")
+    if _now_playing_tmdb[0] != uri:
+        name = item.get("name") or ""
+        playback = bot.get_cog("PlaybackCommands")
+        raw = playback._choose_metadata_source_name(name, uri) if playback else unquote(uri or name)
+        try:
+            embed, _ = await asyncio.to_thread(tmdb_service.lookup_media_embed, raw, uri)
+        except Exception:
+            logger.exception(f"TMDB lookup failed for the status page: {raw}")
+            embed = None
+        # ponytail: a miss is kept until the file changes (TMDB errors look like misses); retry if that bites
+        _now_playing_tmdb[:] = [uri, embed_info(embed)]
+    return _now_playing_tmdb[1]
+
+
 async def _collect_status(full: bool = True) -> dict:
     """Bot health and host numbers, and with `full` what the bot is doing: the data
     behind /system status and the status page. Names no hosts, paths or keys."""
@@ -1853,6 +1873,9 @@ async def _collect_status(full: bool = True) -> dict:
             "shuffle": vlc_status.findtext("random") == "true",
             "rate": float(vlc_status.findtext("rate") or 1),
         }
+        details = await _now_playing_details(current) if current is not None and Config.TMDB_API_KEY else {}
+        if details:
+            now_playing["tmdb"] = details
     scheduler = bot.get_cog("Scheduler")
     schedules = sorted(
         ((s["dt"] if s["dt"].tzinfo else s["dt"].replace(tzinfo=PH_TZ), s) for s in (scheduler.scheduled if scheduler else [])),

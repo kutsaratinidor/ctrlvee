@@ -1,3 +1,8 @@
+## 1.34.0 - 2026-12-11
+
+### Added
+- **Movie details on the status page**: `now_playing` on the dashboard status page now carries the playing title's TMDB details (poster, plot, release date, runtime, rating, genres and link), matched the same way as the Now Playing announcement and looked up once per file.
+
 ## 1.33.0 - 2026-12-11
 
 ### Added

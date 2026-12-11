@@ -76,19 +76,28 @@ SOON_SECONDS = 3600
 
 
 def tmdb_info(tmdb, entry) -> dict:
-    """Title, link, poster, rating and genres from TMDB for a schedule card; {} when nothing matched."""
+    """TMDB details (see embed_info) for a schedule or queue card; {} when nothing matched."""
     raw = unquote(entry.get("uri") or entry.get("title") or "")
     try:
         embed, _ = tmdb.lookup_media_embed(raw, entry.get("uri"))
     except Exception:
         logger.exception(f"TMDB lookup failed for schedule {entry.get('title')}")
         return {}
+    return embed_info(embed)
+
+
+def embed_info(embed) -> dict:
+    """Title, link, poster, rating, genres, plot, release date and runtime from a TMDB
+    embed (movie or TV, as lookup_media_embed builds it); {} for no embed."""
     if not embed:
         return {}
     fields = {f.name: f.value for f in embed.fields}
     return {
         "title": embed.title, "url": embed.url, "poster": embed.thumbnail.url,
         "rating": fields.get("Rating"), "genre": fields.get("Genre"),
+        "overview": embed.description or None,
+        "release": fields.get("Release Date") or fields.get("First Air Date"),
+        "runtime": fields.get("Runtime"),
     }
 
 

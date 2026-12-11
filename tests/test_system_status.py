@@ -80,10 +80,60 @@ async def check_server():
         await runner.cleanup()
 
 
+def check_now_playing_details():
+    """The status page's now_playing carries TMDB details, looked up once per file."""
+    import xml.etree.ElementTree as ET
+    import discord
+
+    # bot.py reads .env at import and exits on config errors; keep this run self-contained
+    os.environ.update(WATCH_FOLDERS="", WATCH_FOLDERS_FILE="", ENABLE_VOICE_JOIN="false")
+    os.environ.setdefault("DISCORD_TOKEN", "test")
+    import bot
+    from src.cogs.scheduler import embed_info
+
+    embed = discord.Embed(title="Heat", url="https://www.themoviedb.org/movie/949", description="A thief and a cop.")
+    for name, value in (("Release Date", "1995-12-15"), ("Runtime", "170 minutes"), ("Rating", "⭐ 7.9/10"), ("Genre", "Crime, Drama")):
+        embed.add_field(name=name, value=value)
+    embed.set_thumbnail(url="https://image.tmdb.org/t/p/w500/heat.jpg")
+    info = embed_info(embed)
+    assert info == {"title": "Heat", "url": "https://www.themoviedb.org/movie/949", "poster": "https://image.tmdb.org/t/p/w500/heat.jpg",
+                    "rating": "⭐ 7.9/10", "genre": "Crime, Drama", "overview": "A thief and a cop.",
+                    "release": "1995-12-15", "runtime": "170 minutes"}
+    tv = discord.Embed(title="The Office").add_field(name="First Air Date", value="2005-03-24")
+    assert embed_info(tv)["release"] == "2005-03-24" and embed_info(tv)["overview"] is None
+    assert embed_info(None) == {}
+
+    status = ET.fromstring("<root><state>playing</state><time>60</time><length>600</length></root>")
+    playlist = ET.fromstring('<node><leaf name="Heat (1995).mkv" uri="file:///m/Heat%20(1995).mkv" current="current"/></node>')
+    lookup = mock.Mock(return_value=(embed, True))
+    bot._now_playing_tmdb[:] = [None, {}]
+    with mock.patch.object(bot.vlc, "get_status", lambda: status), \
+         mock.patch.object(bot.vlc, "get_playlist", lambda: playlist), \
+         mock.patch.object(bot.tmdb_service, "lookup_media_embed", lookup), \
+         mock.patch.object(bot.Config, "TMDB_API_KEY", "key"), \
+         mock.patch.object(bot, "host_stats", lambda: {}):
+        first = asyncio.run(bot._collect_status())
+        asyncio.run(bot._collect_status())
+        assert first["now_playing"]["tmdb"] == info and first["now_playing"]["title"] == "Heat (1995)"
+        # Without the playback cog loaded, the file name from the uri is what's looked up
+        assert lookup.call_count == 1 and lookup.call_args.args == ("file:///m/Heat (1995).mkv", "file:///m/Heat%20(1995).mkv")
+
+        # Another file: looked up again; no match: no tmdb block
+        playlist.find("leaf").set("uri", "file:///m/Unknown.mkv")
+        lookup.return_value = (None, False)
+        assert "tmdb" not in asyncio.run(bot._collect_status())["now_playing"] and lookup.call_count == 2
+
+        # No TMDB key: no lookups at all
+        playlist.find("leaf").set("uri", "file:///m/Other.mkv")
+        with mock.patch.object(bot.Config, "TMDB_API_KEY", ""):
+            assert "tmdb" not in asyncio.run(bot._collect_status())["now_playing"] and lookup.call_count == 2
+
+
 def main():
     check_host()
     check_recent_errors()
     asyncio.run(check_server())
+    check_now_playing_details()
     print("ok", host_lines(host_stats()))  # real numbers on this machine
 
 

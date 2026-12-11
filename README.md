@@ -136,7 +136,7 @@ The response holds:
 
 - `bot`: name, label, version, uptime, server name, Discord latency
 - `health`: `ok` overall, plus VLC, voice connection and watch-folder scanner each as `ok`, `down`/`stopped` or `off`
-- `now_playing`: state, title, episode, position and length in seconds, volume, shuffle, playback rate
+- `now_playing`: state, title, episode, position and length in seconds, volume, shuffle, playback rate, and `tmdb` when TMDB matched the file: title, link, poster, plot, release date, runtime, rating and genres. It's the same match as the Now Playing announcement, looked up once per file
 - `playlist_size`, `queue` (the soft queue in order) and `schedules` (soonest first, Philippines time)
 - `voice_room`: the voice channel and the display names of people in it
 - `recently_watched`: the last 5 titles from the `/stats` Recently Watched list
