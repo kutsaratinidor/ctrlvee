@@ -1,3 +1,11 @@
+## 1.33.0 - 2026-12-11
+
+### Added
+- **Status page for a dashboard**: with `STATUS_PORT` and `STATUS_TOKEN` set, the bot serves read-only JSON at `GET /status`: health, now playing, playlist size, queue, schedules, who's in the voice room, recently watched, host numbers and the last 20 warnings and errors. Every request needs the token; it's off by default. `STATUS_LABEL` names the bot on the dashboard.
+
+### Fixed
+- **Steadier CPU reading**: `/system status` measures CPU over one second instead of half, which on macOS sometimes read 0%.
+
 ## 1.32.1 - 2026-12-11
 
 ### Changed

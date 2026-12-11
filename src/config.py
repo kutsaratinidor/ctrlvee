@@ -181,6 +181,13 @@ class Config:
     # (3 → up to 9 titles). Clamped to 1-4.
     STATS_POSTER_GRID_MAX: int = min(4, max(1, int(os.getenv('STATS_POSTER_GRID_MAX', '3') or 3)))
 
+    # Read-only JSON status page for a dashboard (GET /status). 0 keeps it off. Requests
+    # must send "Authorization: Bearer <STATUS_TOKEN>"; without a token the page stays off.
+    STATUS_PORT: int = int(os.getenv('STATUS_PORT', '0') or 0)
+    STATUS_TOKEN: str = os.getenv('STATUS_TOKEN', '').strip()
+    # Name for this bot on the dashboard, e.g. living-room
+    STATUS_LABEL: str = os.getenv('STATUS_LABEL', '').strip()
+
     # Daily post of the /stats leaderboard to the watch announce channels, as HH:MM
     # Philippines time. Empty or "off" turns it off.
     STATS_ANNOUNCE_TIME: str = os.getenv('STATS_ANNOUNCE_TIME', '20:00').strip()
@@ -484,6 +491,11 @@ class Config:
             f"Stats Excluded Users: {', '.join(map(str, cls.STATS_EXCLUDED_USER_IDS)) or 'None'}",
             f"Stats Poster Grid Max: {cls.STATS_POSTER_GRID_MAX}x{cls.STATS_POSTER_GRID_MAX}",
             f"Stats Daily Announcement: {cls.STATS_ANNOUNCE_TIME or 'off'} (PH time)",
+            (
+                f"Status Page: port {cls.STATUS_PORT}, token {'set' if cls.STATUS_TOKEN else 'MISSING (page off)'}"
+                + (f", label '{cls.STATUS_LABEL}'" if cls.STATUS_LABEL else "")
+                if cls.STATUS_PORT else "Status Page: Disabled"
+            ),
             f"Auto Join On Start: {cls.VOICE_AUTO_JOIN_ON_START}",
             f"Voice Max Reconnects: {cls.VOICE_MAX_RECONNECTS}",
             f"Voice Reconnect Window: {cls.VOICE_RECONNECT_WINDOW}s",

@@ -116,6 +116,35 @@ sudo systemctl restart ctrlvee              # restart; use stop to keep it down
 
 Add yourself to the `systemd-journal` group to read logs without `sudo`. If the logs vanish on reboot, the journal is in memory only; `sudo mkdir -p /var/log/journal && sudo systemctl restart systemd-journald` keeps them on disk.
 
+### Status Page for a Dashboard
+
+Each bot can serve a read-only JSON status page, so one dashboard can watch several bots. It's off unless you set a port and a token in `.env`:
+
+```bash
+STATUS_PORT=8765
+STATUS_TOKEN=<long random string>   # python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+STATUS_LABEL=living-room            # optional: this bot's name on the dashboard
+```
+
+```bash
+curl -H "Authorization: Bearer $STATUS_TOKEN" http://bot-host:8765/status
+```
+
+It listens on every network interface so other machines on the LAN can reach it, and answers only `GET /status`, with no actions. A request without the right token gets `401`. If the port is set without a token, or the port is in use, the page stays off and the bot logs why. Use it on a network you trust; it's plain HTTP.
+
+The response holds:
+
+- `bot`: name, label, version, uptime, server name, Discord latency
+- `health`: `ok` overall, plus VLC, voice connection and watch-folder scanner each as `ok`, `down`/`stopped` or `off`
+- `now_playing`: state, title, episode, position and length in seconds, volume, shuffle, playback rate
+- `playlist_size`, `queue` (the soft queue in order) and `schedules` (soonest first, Philippines time)
+- `voice_room`: the voice channel and the display names of people in it
+- `recently_watched`: the last 5 titles from the `/stats` Recently Watched list
+- `host`: CPU, load, memory, free disk, host uptime and the bot's own memory, as on `/system status`
+- `recent_errors`: the last 20 warnings and errors since the bot started, newest first, with values like `api_key=` and `token=` masked
+
+It never includes `.env` values, hostnames or file paths.
+
 ## VLC Setup
 
 Enable VLC's web interface before running the bot:
@@ -429,7 +458,7 @@ Scheduling commands need an allowed role, but you don't need to be in the voice 
 - `!history [@user]`, or `/history [user]` — open to everyone; defaults to you
 - `!watched [@user]`, or `/watched [user]` — open to everyone; defaults to you
 
-`/system status` and `!sysstatus` show whether the bot is healthy: version and uptime, Discord latency, whether VLC answers and what it's doing, the voice connection, and whether the watch-folder scanner is running. The card is green when all of those are fine and orange otherwise. Below that are a few host numbers from `psutil`: CPU use (measured over half a second), load average, memory in use, free disk where the bot keeps its files, host uptime and the bot's own memory. They work on Linux, macOS and Windows; on Windows the load average starts at 0 and builds up after the bot starts. The slash reply is visible only to you, and the card never shows hostnames, paths or keys.
+`/system status` and `!sysstatus` show whether the bot is healthy: version and uptime, Discord latency, whether VLC answers and what it's doing, the voice connection, and whether the watch-folder scanner is running. The card is green when all of those are fine and orange otherwise. Below that are a few host numbers from `psutil`: CPU use (measured over one second), load average, memory in use, free disk where the bot keeps its files, host uptime and the bot's own memory. They work on Linux, macOS and Windows; on Windows the load average starts at 0 and builds up after the bot starts. The slash reply is visible only to you, and the card never shows hostnames, paths or keys.
 
 ### Watch Leaderboard
 

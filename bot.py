@@ -63,6 +63,7 @@ intents.guilds = True        # Needed for channel resolution
 command_prefix = Config.DISCORD_COMMAND_PREFIX if getattr(Config, 'ENABLE_PREFIX_COMMANDS', True) else commands.when_mentioned
 bot = commands.Bot(command_prefix=command_prefix, intents=intents)
 _STARTED = time.monotonic()  # for the uptime in /system status
+_status_runner = None  # the status page's web server, while it runs
 
 # Initialize services
 from src.services.vlc_controller import VLCController
@@ -70,7 +71,11 @@ from src.services.tmdb_service import TMDBService
 from src.services.watch_folder_service import WatchFolderService
 from src.utils.media_utils import MediaUtils
 from src.utils.self_update import pull_update
-from src.utils.system_status import format_duration, host_lines
+from src.utils.system_status import format_duration, host_lines, host_stats
+from src.services import status_server
+
+_recent_errors = status_server.RecentErrors()  # last warnings and errors, for the status page
+logging.getLogger().addHandler(_recent_errors)
 from src.services.radarr_service import RadarrService
 from src.services.overseerr_service import OverseerrService, STATUS_LABELS, REQUEST_STATUS_DECLINED, REQUEST_STATUS_FAILED
 from src.services.movie_request_tracker import MovieRequestTracker
@@ -455,7 +460,7 @@ from src.cogs.playback import PlaybackCommands
 from src.cogs.playlist import PlaylistCommands, PlaylistView, SearchResultsView
 from src.cogs.scheduler import Scheduler, PH_TZ, format_schedule_time
 from src.cogs.watch import WatchCommands, _write_env_watch_folders, build_watch_remove_picker
-from src.cogs.stats import StatsCommands, build_history_message, build_stats_message, build_watched_message
+from src.cogs.stats import StatsCommands, build_history_message, build_stats_message, build_watched_message, view_info
 from src.version import __version__
 from changelog_helper import parse_changelog, whats_new
 from src.config import get_watch_folders_from_env
@@ -902,6 +907,22 @@ async def on_voice_state_update(member, before, after):
             _last_voice_disconnect_ts = now
     except Exception as e:
         logger.warning(f"Error in voice reconnection handler: {e}")
+async def _start_status_page() -> None:
+    """The read-only status page for a dashboard, when STATUS_PORT is set. A missing
+    token or a busy port only keeps the page off; the bot still starts."""
+    global _status_runner
+    if not Config.STATUS_PORT:
+        return
+    if not Config.STATUS_TOKEN:
+        logger.error("STATUS_PORT is set but STATUS_TOKEN is empty, so the status page stays off")
+        return
+    try:
+        _status_runner = await status_server.start(_collect_status, Config.STATUS_PORT, Config.STATUS_TOKEN)
+        logger.info(f"Status page listening on port {Config.STATUS_PORT} at /status")
+    except OSError as e:
+        logger.error(f"Status page couldn't listen on port {Config.STATUS_PORT}: {e}")
+
+
 @bot.event
 async def setup_hook():
     """This is called when the bot is starting up"""
@@ -914,6 +935,7 @@ async def setup_hook():
         await bot.add_cog(WatchCommands(bot, watch_service, vlc))
         await bot.add_cog(StatsCommands(bot, vlc, stats_service, tmdb_service))
         logger.info("Cogs loaded successfully")
+        await _start_status_page()
 
         # Sync slash commands (global or development guild).
         if getattr(Config, 'ENABLE_SLASH_COMMANDS', True):
@@ -1777,42 +1799,115 @@ async def version(ctx):
     await ctx.send(embed=embed)
 
 
-async def _build_system_status_embed() -> discord.Embed:
-    """Bot health and a few host numbers for /system status and !sysstatus. Open to
-    everyone, so it names no hosts, paths or keys."""
+async def _collect_status(full: bool = True) -> dict:
+    """Bot health and host numbers, and with `full` what the bot is doing: the data
+    behind /system status and the status page. Names no hosts, paths or keys."""
     vlc_status = await asyncio.to_thread(vlc.get_status)
-    if vlc_status is None:
-        vlc_line = "❌ Not responding"
-    else:
-        vlc_line = f"✅ {(vlc_status.findtext('state') or 'unknown').capitalize()}"
-
     voice = next((vc for vc in bot.voice_clients if vc.is_connected()), None)
-    if voice:
-        voice_line = f"✅ {voice.channel.name}"
-    else:
-        voice_line = "❌ Not connected" if Config.VOICE_JOIN_CHANNEL_ID else "Off (no voice channel set)"
-
+    voice_health = "ok" if voice else ("down" if Config.VOICE_JOIN_CHANNEL_ID else "off")
     if not watch_service.folders:
-        watch_line = "Off (no folders set)"
+        watch_health = "off"
     elif watch_service._thread and watch_service._thread.is_alive():
-        watch_line = f"✅ Watching {len(watch_service.folders)} folder(s)"
+        watch_health = "ok"
     else:
-        watch_line = "❌ Stopped"
+        watch_health = "stopped"
+    room = bot.get_channel(Config.VOICE_JOIN_CHANNEL_ID)
+    room = room if isinstance(room, discord.VoiceChannel) else None
+    guild = room.guild if room else (bot.guilds[0] if bot.guilds else None)
+    status = {
+        "bot": {
+            "name": bot.user.name if bot.user else None,
+            "label": Config.STATUS_LABEL or None,
+            "version": __version__,
+            "uptime_s": int(time.monotonic() - _STARTED),
+            "guild": guild.name if guild else None,
+            "discord_latency_ms": round(bot.latency * 1000) if bot.latency == bot.latency else None,  # NaN until the first heartbeat
+        },
+        "health": {
+            "ok": vlc_status is not None and voice_health != "down" and watch_health != "stopped",
+            "vlc": "ok" if vlc_status is not None else "down",
+            "voice": voice_health,
+            "voice_channel": voice.channel.name if voice else None,
+            "watch_folders": watch_health,
+            "watch_folder_count": len(watch_service.folders),
+        },
+        "host": await asyncio.to_thread(host_stats),
+    }
+    if not full:
+        status["now_playing"] = {"state": vlc_status.findtext("state")} if vlc_status is not None else None
+        return status
 
-    # NaN before the first heartbeat
-    discord_line = f"✅ {bot.latency * 1000:.0f} ms" if bot.latency == bot.latency else "⏳ Connecting"
-    healthy = vlc_status is not None and not watch_line.startswith("❌") and not voice_line.startswith("❌")
+    playlist = await asyncio.to_thread(vlc.get_playlist)
+    leaves = playlist.findall(".//leaf") if playlist is not None else []
+    current = next((leaf for leaf in leaves if leaf.get("current")), None)
+    now_playing = None
+    if vlc_status is not None:
+        _, title, episode = view_info(current) if current is not None else (None, None, None)
+        now_playing = {
+            "state": vlc_status.findtext("state"),
+            "title": title,
+            "episode": episode,
+            "position_s": int(vlc_status.findtext("time") or 0),
+            "length_s": int(vlc_status.findtext("length") or 0),
+            "volume": int(vlc_status.findtext("volume") or 0),
+            "shuffle": vlc_status.findtext("random") == "true",
+            "rate": float(vlc_status.findtext("rate") or 1),
+        }
+    scheduler = bot.get_cog("Scheduler")
+    schedules = sorted(
+        ((s["dt"] if s["dt"].tzinfo else s["dt"].replace(tzinfo=PH_TZ), s) for s in (scheduler.scheduled if scheduler else [])),
+        key=lambda pair: pair[0],
+    )
+    status.update({
+        "now_playing": now_playing,
+        "playlist_size": len(leaves) if playlist is not None else None,
+        "queue": [
+            {"order": q.get("queue_order"), "title": MediaUtils.clean_filename_for_display(q.get("item_name") or "")}
+            for q in sorted(list(vlc._queued_items.values()), key=lambda q: q.get("queue_order", 0))
+        ],
+        "schedules": [
+            {"title": (s.get("tmdb") or {}).get("title") or MediaUtils.clean_filename_for_display(s.get("title") or ""),
+             "at": at.isoformat()}
+            for at, s in schedules
+        ],
+        "voice_room": {
+            "channel": room.name,
+            "watchers": [m.display_name for m in room.members if not m.bot],
+        } if room else None,
+        "recently_watched": [
+            {"title": e.get("title") or e["name"], "episode": e.get("episode"), "last": e.get("last")}
+            for e in stats_service.recently_viewed(5)
+        ],
+        "recent_errors": _recent_errors.latest(),
+    })
+    return status
+
+
+async def _build_system_status_embed() -> discord.Embed:
+    """/system status and !sysstatus: the health part of the status page as a card."""
+    status = await _collect_status(full=False)
+    health, info = status["health"], status["bot"]
+    vlc_line = (
+        f"✅ {(status['now_playing']['state'] or 'unknown').capitalize()}"
+        if health["vlc"] == "ok" else "❌ Not responding"
+    )
+    voice_line = {
+        "ok": f"✅ {health['voice_channel']}", "down": "❌ Not connected", "off": "Off (no voice channel set)",
+    }[health["voice"]]
+    watch_line = {
+        "ok": f"✅ Watching {health['watch_folder_count']} folder(s)", "stopped": "❌ Stopped", "off": "Off (no folders set)",
+    }[health["watch_folders"]]
+    latency = info["discord_latency_ms"]
     embed = discord.Embed(
         title="🩺 System Status",
-        color=discord.Color.green() if healthy else discord.Color.orange(),
+        color=discord.Color.green() if health["ok"] else discord.Color.orange(),
     )
-    embed.add_field(name="Bot", value=f"v{__version__} · up {format_duration(time.monotonic() - _STARTED)}", inline=True)
-    embed.add_field(name="Discord", value=discord_line, inline=True)
+    embed.add_field(name="Bot", value=f"v{info['version']} · up {format_duration(info['uptime_s'])}", inline=True)
+    embed.add_field(name="Discord", value=f"✅ {latency} ms" if latency is not None else "⏳ Connecting", inline=True)
     embed.add_field(name="VLC", value=vlc_line, inline=True)
     embed.add_field(name="Voice", value=voice_line, inline=True)
     embed.add_field(name="Watch folders", value=watch_line, inline=True)
-    host = await asyncio.to_thread(host_lines)
-    embed.add_field(name="Host", value="\n".join(host), inline=False)
+    embed.add_field(name="Host", value="\n".join(host_lines(status["host"])), inline=False)
     return embed
 
 
