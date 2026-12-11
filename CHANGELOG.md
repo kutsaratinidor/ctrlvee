@@ -1,3 +1,8 @@
+## 1.34.2 - 2026-12-11
+
+### Fixed
+- **Status page on Windows with performance counters off**: on Windows, psutil estimates the load average from performance counters, and where those are disabled the whole status page failed. The load average is now left out there; everything else still shows.
+
 ## 1.34.1 - 2026-12-11
 
 ### Fixed

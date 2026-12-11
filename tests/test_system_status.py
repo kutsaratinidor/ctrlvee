@@ -40,6 +40,15 @@ def check_host():
     # CPU is measured over a span, not the meaningless first instant reading
     assert fake.cpu_percent.call_args.kwargs["interval"] > 0
 
+    # Windows with performance counters disabled: no load average, everything else still there
+    def broken():
+        raise RuntimeError("PdhAddEnglishCounterW failed. Performance counters may be disabled.")
+    fake.getloadavg = broken
+    with mock.patch.object(system_status, "psutil", fake):
+        stats = host_stats()
+    assert stats["load"] is None and stats["cpu_pct"] == 37
+    assert host_lines(stats)[:2] == ["CPU: 37% (8 cores)", "Memory: 8.0 of 16.0 GB used"]
+
 
 def check_recent_errors():
     handler = status_server.RecentErrors(keep=2)

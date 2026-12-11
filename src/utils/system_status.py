@@ -22,10 +22,16 @@ def host_stats(path: str = ".") -> dict:
     bot's own memory. Blocks for CPU_SAMPLE_SECONDS, so run it off the event loop."""
     memory = psutil.virtual_memory()
     disk = shutil.disk_usage(path)
+    try:
+        load = [round(x, 2) for x in psutil.getloadavg()]
+    except (OSError, RuntimeError):
+        # Windows has no load average; psutil estimates it from performance counters,
+        # which can be disabled ("PdhAddEnglishCounterW failed"). Leave it out then.
+        load = None
     return {
         "cpu_pct": round(psutil.cpu_percent(interval=CPU_SAMPLE_SECONDS)),
         "cores": psutil.cpu_count(),
-        "load": [round(x, 2) for x in psutil.getloadavg()],  # emulated on Windows, where it starts at 0
+        "load": load,  # estimated on Windows, where it starts at 0
         "mem_used_gb": round((memory.total - memory.available) / GB, 1),
         "mem_total_gb": round(memory.total / GB, 1),
         "disk_free_gb": round(disk.free / GB),
@@ -37,10 +43,10 @@ def host_stats(path: str = ".") -> dict:
 
 def host_lines(stats: dict) -> list[str]:
     """`host_stats()` as the lines of the /system status card."""
-    one, five, fifteen = stats["load"]
-    return [
-        f"CPU: {stats['cpu_pct']}% ({stats['cores']} cores)",
-        f"Load: {one:.2f} / {five:.2f} / {fifteen:.2f}",
+    lines = [f"CPU: {stats['cpu_pct']}% ({stats['cores']} cores)"]
+    if stats["load"]:
+        lines.append("Load: " + " / ".join(f"{x:.2f}" for x in stats["load"]))
+    return lines + [
         f"Memory: {stats['mem_used_gb']:.1f} of {stats['mem_total_gb']:.1f} GB used",
         f"Disk: {stats['disk_free_gb']} GB free of {stats['disk_total_gb']} GB",
         f"Host up: {format_duration(stats['host_uptime_s'])}",

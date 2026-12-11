@@ -458,7 +458,7 @@ Scheduling commands need an allowed role, but you don't need to be in the voice 
 - `!history [@user]`, or `/history [user]` — open to everyone; defaults to you
 - `!watched [@user]`, or `/watched [user]` — open to everyone; defaults to you
 
-`/system status` and `!sysstatus` show whether the bot is healthy: version and uptime, Discord latency, whether VLC answers and what it's doing, the voice connection, and whether the watch-folder scanner is running. The card is green when all of those are fine and orange otherwise. Below that are a few host numbers from `psutil`: CPU use (measured over one second), load average, memory in use, free disk where the bot keeps its files, host uptime and the bot's own memory. They work on Linux, macOS and Windows; on Windows the load average starts at 0 and builds up after the bot starts. The slash reply is visible only to you, and the card never shows hostnames, paths or keys.
+`/system status` and `!sysstatus` show whether the bot is healthy: version and uptime, Discord latency, whether VLC answers and what it's doing, the voice connection, and whether the watch-folder scanner is running. The card is green when all of those are fine and orange otherwise. Below that are a few host numbers from `psutil`: CPU use (measured over one second), load average, memory in use, free disk where the bot keeps its files, host uptime and the bot's own memory. They work on Linux, macOS and Windows. Windows has no load average: it's estimated, starts at 0 and builds up after the bot starts, and is left out if Windows performance counters are disabled. The slash reply is visible only to you, and the card never shows hostnames, paths or keys.
 
 ### Watch Leaderboard
 
