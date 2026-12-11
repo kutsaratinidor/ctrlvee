@@ -423,10 +423,13 @@ Scheduling commands need an allowed role, but you don't need to be in the voice 
 - `!version`
 - `!privacy` (aliases: `policy`, `data_policy`)
 - `!changelog` (aliases: `changes`, `whatsnew`)
+- `!sysstatus` (alias: `health`), or `/system status` — open to everyone
 - `!controls`
 - `!stats` (alias: `leaderboard`), or `/stats` — open to everyone
 - `!history [@user]`, or `/history [user]` — open to everyone; defaults to you
 - `!watched [@user]`, or `/watched [user]` — open to everyone; defaults to you
+
+`/system status` and `!sysstatus` show whether the bot is healthy: version and uptime, Discord latency, whether VLC answers and what it's doing, the voice connection, and whether the watch-folder scanner is running. The card is green when all of those are fine and orange otherwise. Below that are a few host numbers: load average, memory in use, free disk where the bot keeps its files, host uptime and the bot's own memory. Memory and uptime come from Linux's `/proc`, so they're left out on macOS and Windows; there's no load average on Windows. The slash reply is visible only to you, and the card never shows hostnames, paths or keys.
 
 ### Watch Leaderboard
 

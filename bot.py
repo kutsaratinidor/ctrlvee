@@ -62,6 +62,7 @@ intents.voice_states = True  # Needed for voice events
 intents.guilds = True        # Needed for channel resolution
 command_prefix = Config.DISCORD_COMMAND_PREFIX if getattr(Config, 'ENABLE_PREFIX_COMMANDS', True) else commands.when_mentioned
 bot = commands.Bot(command_prefix=command_prefix, intents=intents)
+_STARTED = time.monotonic()  # for the uptime in /system status
 
 # Initialize services
 from src.services.vlc_controller import VLCController
@@ -69,6 +70,7 @@ from src.services.tmdb_service import TMDBService
 from src.services.watch_folder_service import WatchFolderService
 from src.utils.media_utils import MediaUtils
 from src.utils.self_update import pull_update
+from src.utils.system_status import format_duration, host_lines
 from src.services.radarr_service import RadarrService
 from src.services.overseerr_service import OverseerrService, STATUS_LABELS, REQUEST_STATUS_DECLINED, REQUEST_STATUS_FAILED
 from src.services.movie_request_tracker import MovieRequestTracker
@@ -1689,6 +1691,7 @@ async def controls(ctx):
 `{prefix}schedules` - List all upcoming scheduled movies
 `{prefix}unschedule <number>` - Remove all schedules for a movie number
     `{prefix}privacy` - Show data use and privacy statement
+    `{prefix}sysstatus` - Show bot health and host machine stats
 `{prefix}stats` - Show the watch leaderboard
 `{prefix}history [@user]` - List everything someone watched (default: you)
 `{prefix}watched [@user]` - Show someone's latest titles as a poster grid
@@ -1772,6 +1775,51 @@ async def version(ctx):
         embed.add_field(name="Privacy Policy", value=f"<{Config.PRIVACY_POLICY_URL}>", inline=False)
     embed.set_footer(text=f"Use {Config.DISCORD_COMMAND_PREFIX}privacy for data handling details")
     await ctx.send(embed=embed)
+
+
+async def _build_system_status_embed() -> discord.Embed:
+    """Bot health and a few host numbers for /system status and !sysstatus. Open to
+    everyone, so it names no hosts, paths or keys."""
+    vlc_status = await asyncio.to_thread(vlc.get_status)
+    if vlc_status is None:
+        vlc_line = "❌ Not responding"
+    else:
+        vlc_line = f"✅ {(vlc_status.findtext('state') or 'unknown').capitalize()}"
+
+    voice = next((vc for vc in bot.voice_clients if vc.is_connected()), None)
+    if voice:
+        voice_line = f"✅ {voice.channel.name}"
+    else:
+        voice_line = "❌ Not connected" if Config.VOICE_JOIN_CHANNEL_ID else "Off (no voice channel set)"
+
+    if not watch_service.folders:
+        watch_line = "Off (no folders set)"
+    elif watch_service._thread and watch_service._thread.is_alive():
+        watch_line = f"✅ Watching {len(watch_service.folders)} folder(s)"
+    else:
+        watch_line = "❌ Stopped"
+
+    # NaN before the first heartbeat
+    discord_line = f"✅ {bot.latency * 1000:.0f} ms" if bot.latency == bot.latency else "⏳ Connecting"
+    healthy = vlc_status is not None and not watch_line.startswith("❌") and not voice_line.startswith("❌")
+    embed = discord.Embed(
+        title="🩺 System Status",
+        color=discord.Color.green() if healthy else discord.Color.orange(),
+    )
+    embed.add_field(name="Bot", value=f"v{__version__} · up {format_duration(time.monotonic() - _STARTED)}", inline=True)
+    embed.add_field(name="Discord", value=discord_line, inline=True)
+    embed.add_field(name="VLC", value=vlc_line, inline=True)
+    embed.add_field(name="Voice", value=voice_line, inline=True)
+    embed.add_field(name="Watch folders", value=watch_line, inline=True)
+    host = await asyncio.to_thread(host_lines)
+    embed.add_field(name="Host", value="\n".join(host), inline=False)
+    return embed
+
+
+@bot.command(name="sysstatus", aliases=["health"])
+async def sysstatus(ctx):
+    """Show bot health and host machine stats."""
+    await ctx.send(embed=await _build_system_status_embed())
 
 
 @bot.command(name="privacy", aliases=["policy", "data_policy"])
@@ -2324,6 +2372,7 @@ def _build_system_help_embed() -> discord.Embed:
         value=(
             "• `/system help`\n"
             "• `/system version`\n"
+            "• `/system status`\n"
             "• `/system privacy`\n"
             "• `/system changelog`\n"
             "• `/system sync` (owner only)\n"
@@ -2476,6 +2525,12 @@ async def system_version(interaction: discord.Interaction):
     if getattr(Config, 'PRIVACY_POLICY_URL', '').strip():
         embed.add_field(name="Privacy Policy", value=f"<{Config.PRIVACY_POLICY_URL}>", inline=False)
     await interaction.response.send_message(embed=embed, ephemeral=True)
+
+
+@system_group.command(name="status", description="Show bot health and host machine stats")
+async def system_status(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)  # VLC can take a few seconds to answer
+    await interaction.followup.send(embed=await _build_system_status_embed(), ephemeral=True)
 
 
 @system_group.command(name="privacy", description="Show privacy and data handling statement")

@@ -1,3 +1,8 @@
+## 1.32.0 - 2026-12-11
+
+### Added
+- **System status**: `/system status` (or `!sysstatus`) shows bot health at a glance, with version, uptime, Discord latency, whether VLC answers, the voice connection and the watch-folder scanner, plus host load, memory, free disk and uptime. Open to everyone; the slash reply is only visible to you.
+
 ## 1.31.0 - 2026-12-06
 
 ### Added
