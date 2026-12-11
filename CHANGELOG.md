@@ -1,3 +1,8 @@
+## 1.32.1 - 2026-12-11
+
+### Changed
+- **CPU in system status**: `/system status` now shows CPU use, and its host numbers (memory, uptime, the bot's own memory) work on macOS and Windows too. This adds `psutil` to `requirements.txt`; `/admin upgrade` installs it.
+
 ## 1.32.0 - 2026-12-11
 
 ### Added

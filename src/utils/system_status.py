@@ -1,28 +1,11 @@
-"""Host machine numbers for /system status, from the standard library and Linux's /proc.
-
-Anything a platform doesn't offer (load on Windows, memory off Linux) is left out.
-"""
-import os
+"""Host machine numbers for /system status, from psutil."""
 import shutil
+import time
+
+import psutil
 
 GB = 1024 ** 3
-
-
-def _read(path: str) -> str | None:
-    try:
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-    except OSError:
-        return None
-
-
-def _kib(text: str | None, field: str) -> int | None:
-    """A "Field:   1234 kB" value from /proc/meminfo or /proc/self/status, in bytes."""
-    for line in (text or "").splitlines():
-        name, _, rest = line.partition(":")
-        if name == field and rest.split():
-            return int(rest.split()[0]) * 1024
-    return None
+CPU_SAMPLE_SECONDS = 0.5  # cpu_percent needs a span to measure over; the first instant reading is meaningless
 
 
 def format_duration(seconds: float) -> str:
@@ -34,25 +17,17 @@ def format_duration(seconds: float) -> str:
     return f"{hours}h {mins}m" if hours else f"{mins}m"
 
 
-def host_lines(path: str = ".", proc: str = "/proc") -> list[str]:
-    """Load, memory, disk free where the bot keeps its files, uptime and the bot's own memory."""
-    lines = []
-    try:
-        one, five, fifteen = os.getloadavg()
-        lines.append(f"Load: {one:.2f} / {five:.2f} / {fifteen:.2f} ({os.cpu_count()} cores)")
-    except (AttributeError, OSError):
-        pass  # Windows has no load average
-    meminfo = _read(f"{proc}/meminfo")
-    total, available = _kib(meminfo, "MemTotal"), _kib(meminfo, "MemAvailable")
-    if total and available is not None:
-        lines.append(f"Memory: {(total - available) / GB:.1f} of {total / GB:.1f} GB used")
+def host_lines(path: str = ".") -> list[str]:
+    """CPU, load, memory, disk free where the bot keeps its files, host uptime and the
+    bot's own memory. Blocks for CPU_SAMPLE_SECONDS, so run it off the event loop."""
+    cpu = psutil.cpu_percent(interval=CPU_SAMPLE_SECONDS)
+    lines = [f"CPU: {cpu:.0f}% ({psutil.cpu_count()} cores)"]
+    one, five, fifteen = psutil.getloadavg()  # emulated on Windows, where it starts at 0
+    lines.append(f"Load: {one:.2f} / {five:.2f} / {fifteen:.2f}")
+    memory = psutil.virtual_memory()
+    lines.append(f"Memory: {(memory.total - memory.available) / GB:.1f} of {memory.total / GB:.1f} GB used")
     disk = shutil.disk_usage(path)
     lines.append(f"Disk: {disk.free / GB:.0f} GB free of {disk.total / GB:.0f} GB")
-    uptime = _read(f"{proc}/uptime")
-    if uptime:
-        lines.append(f"Host up: {format_duration(float(uptime.split()[0]))}")
-    rss = _kib(_read(f"{proc}/self/status"), "VmRSS")
-    if rss:
-        lines.append(f"Bot memory: {rss / 1024 ** 2:.0f} MB")
+    lines.append(f"Host up: {format_duration(time.time() - psutil.boot_time())}")
+    lines.append(f"Bot memory: {psutil.Process().memory_info().rss / 1024 ** 2:.0f} MB")
     return lines
-
