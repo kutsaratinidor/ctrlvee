@@ -1623,7 +1623,7 @@ async def on_command_error(ctx, error):
             'forward': f"Example: `{prefix}forward 15`",
             'seek': f"Missing timestamp. Example: `{prefix}seek 1:23:45`",
             'schedule': f"Missing arguments. Example: `{prefix}schedule 42 2026-08-15 21:30`",
-            'unschedule': f"Missing movie number. Example: `{prefix}unschedule 42`",
+            'unschedule': f"Missing item number. Example: `{prefix}unschedule 42`",
             'remove_queue': f"Missing queue reference. Examples: `{prefix}remove_queue 1` or `{prefix}remove_queue #42`",
             'search': f"Missing search text. Example: `{prefix}search smoking supermarket`",
             'play_search': f"Missing search text. Example: `{prefix}play_search smoking supermarket`",
@@ -1641,8 +1641,8 @@ async def on_command_error(ctx, error):
             'queue_next': f"Invalid playlist number. Please use a whole number, for example: `{prefix}queue_next 42`",
             'rewind': f"Invalid seconds value. Example: `{prefix}rewind 15`",
             'forward': f"Invalid seconds value. Example: `{prefix}forward 15`",
-            'schedule': f"Invalid movie number. Example: `{prefix}schedule 42 2026-08-15 21:30`",
-            'unschedule': f"Invalid movie number. Example: `{prefix}unschedule 42`",
+            'schedule': f"Invalid item number. Example: `{prefix}schedule 42 2026-08-15 21:30`",
+            'unschedule': f"Invalid item number. Example: `{prefix}unschedule 42`",
             'leave_server': f"Invalid guild ID. Example: `{prefix}leave_server 123456789012345678`",
         }
         msg = bad_arg_examples.get(cmd_name)
@@ -1711,9 +1711,9 @@ async def controls(ctx):
         # Status & Scheduling
         status_commands = f"""
 `{prefix}status` - Show current VLC status (state, volume, playing item)
-`{prefix}schedule <number> <YYYY-MM-DD> <HH:MM>` - Schedule a movie by playlist number (Philippines time)
-`{prefix}schedules` - List all upcoming scheduled movies
-`{prefix}unschedule <number>` - Remove all schedules for a movie number
+`{prefix}schedule <number> <YYYY-MM-DD> <HH:MM>` - Schedule a playlist item by number (Philippines time)
+`{prefix}schedules` - List all upcoming schedules
+`{prefix}unschedule <number>` - Remove all schedules for an item number
     `{prefix}privacy` - Show data use and privacy statement
     `{prefix}sysstatus` - Show bot health and host machine stats
 `{prefix}stats` - Show the watch leaderboard
@@ -3760,7 +3760,7 @@ async def schedule_add(
     for s in scheduler_cog.scheduled:
         if s["number"] == number and abs((s["dt"] - dt).total_seconds()) < 60:
             await interaction.response.send_message(
-                f"Movie #{number} is already scheduled at {format_schedule_time(s['dt'])}.",
+                f"Item #{number} is already scheduled at {format_schedule_time(s['dt'])}.",
             )
             return
 
@@ -3769,7 +3769,7 @@ async def schedule_add(
     idx = number - 1
     if not (0 <= idx < len(items)):
         await interaction.response.send_message(
-            f"Movie number {number} is out of bounds. Playlist has {len(items)} item(s).",
+            f"Item number {number} is out of bounds. Playlist has {len(items)} item(s).",
         )
         return
 
@@ -3796,7 +3796,7 @@ async def schedule_add(
     else:
         dur_str = 'Unknown'
 
-    embed = discord.Embed(title="Movie Scheduled", color=discord.Color.green())
+    embed = discord.Embed(title="Scheduled", color=discord.Color.green())
     embed.add_field(name="Number", value=f"#{number}", inline=True)
     embed.add_field(name="Title", value=title, inline=True)
     embed.add_field(name="Scheduled For", value=format_schedule_time(dt), inline=False)
@@ -3805,7 +3805,7 @@ async def schedule_add(
     await interaction.response.send_message(embed=embed)
 
 
-@schedule_group.command(name="list", description="List upcoming scheduled movies")
+@schedule_group.command(name="list", description="List upcoming schedules")
 async def schedule_list(interaction: discord.Interaction):
     if not await _check_allowed_roles_for_interaction(interaction):
         return
@@ -3834,9 +3834,9 @@ async def schedule_remove(interaction: discord.Interaction, number: app_commands
     after = len(scheduler_cog.scheduled)
 
     if before == after:
-        await interaction.response.send_message(f"No schedules found for movie #{number}.")
+        await interaction.response.send_message(f"No schedules found for item #{number}.")
     else:
-        await interaction.response.send_message(f"Removed all schedules for movie #{number}.")
+        await interaction.response.send_message(f"Removed all schedules for item #{number}.")
 
 
 @watch_group.command(name="add", description="Add a watch folder")

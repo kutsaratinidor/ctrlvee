@@ -321,14 +321,14 @@ with the user who ran it.
 
 The **schedule proximity guard** (`ENABLE_SCHEDULE_PROXIMITY_GUARD`, default `true`)
 prompts whoever runs `play-item`/`play-search`, picks from a `play-search` or `genre` list,
-`next`/`previous`, or `queue add-next`/`!queue_next` when an **upcoming** scheduled movie would start before the
+`next`/`previous`, or `queue add-next`/`!queue_next` when an **upcoming** scheduled item would start before the
 item being played finishes, using that item's runtime from VLC (for queue add-next, counted
 from when it would actually start: after the current item and anything already queued).
 If VLC hasn't parsed the file yet, the bot reads its runtime from the file directly.
 When the runtime still isn't known (the file can't be read, `next` without a queued item,
 or `previous`), it falls back to
 `SCHEDULE_PROXIMITY_WINDOW_SECONDS` (default `1800`, i.e. 30 minutes). A schedule that
-has already started does not trigger it. The prompt names the scheduled movie and who
+has already started does not trigger it. The prompt names the scheduled title and who
 scheduled it, with **Continue**/**Cancel** buttons — pick Continue to play anyway, Cancel
 (or letting it sit for `SCHEDULE_PROXIMITY_CONFIRM_TIMEOUT_SECONDS`, default 30s) to leave
 the schedule alone and skip the command.
@@ -444,7 +444,7 @@ Scheduling commands need an allowed role, but you don't need to be in the voice 
 - `!schedules`
 - `!unschedule <number>`
 
-`!schedules` / `/schedule list` show one card per movie, soonest first (up to 10): TMDB poster, title linked to TMDB, rating and genres, start time in your own timezone and in PH time, runtime and end time, and who scheduled it. The colour shows how soon it starts: orange within the hour, green later today, blurple after that. TMDB details are looked up the first time a schedule is listed and kept with the schedule.
+`!schedules` / `/schedule list` show one card per schedule, soonest first (up to 10): TMDB poster, title linked to TMDB, rating and genres, start time in your own timezone and in PH time, runtime and end time, and who scheduled it. The colour shows how soon it starts: orange within the hour, green later today, blurple after that. TMDB details are looked up the first time a schedule is listed and kept with the schedule.
 
 ### Info / Utility
 

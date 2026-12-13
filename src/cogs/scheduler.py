@@ -221,14 +221,14 @@ class Scheduler(commands.Cog):
             # Check for double scheduling (same movie, same time within 1 minute)
             for s in self.scheduled:
                 if s["number"] == number and abs((s["dt"] - dt).total_seconds()) < 60:
-                    await ctx.send(f"❌ Movie #{number} is already scheduled at {format_schedule_time(s['dt'])}. Double scheduling is not allowed.")
+                    await ctx.send(f"❌ Item #{number} is already scheduled at {format_schedule_time(s['dt'])}. Double scheduling is not allowed.")
                     return
             # Get movie title and duration from playlist (on demand)
             playlist = self.vlc.get_playlist()
             items = playlist.findall('.//leaf') if playlist is not None else []
             idx = number - 1
             if not (0 <= idx < len(items)):
-                await ctx.send(f"❌ Movie number {number} is out of bounds. There are {len(items)} items in the playlist.")
+                await ctx.send(f"❌ Item number {number} is out of bounds. There are {len(items)} items in the playlist.")
                 return
             filename = items[idx].get('name', 'Unknown')
             title = MediaUtils.clean_movie_title(filename)
@@ -252,7 +252,7 @@ class Scheduler(commands.Cog):
             else:
                 dur_str = "Unknown"
             embed = discord.Embed(
-                title="Movie Scheduled",
+                title="Scheduled",
                 color=discord.Color.green()
             )
             embed.add_field(name="Number", value=f"#{number}", inline=True)
@@ -268,7 +268,7 @@ class Scheduler(commands.Cog):
         """send() arguments for the schedule list: a header line and one card per movie,
         soonest first. TMDB details are looked up once per schedule and kept with it."""
         if not self.scheduled:
-            return {"content": "No movies scheduled."}
+            return {"content": "Nothing scheduled."}
         upcoming = sorted(self.scheduled, key=lambda x: x["dt"])
         shown = upcoming[:SCHEDULE_CARDS_MAX]
         missing = [s for s in shown if "tmdb" not in s]
@@ -302,9 +302,9 @@ class Scheduler(commands.Cog):
         self._save_schedule_backup()
         after = len(self.scheduled)
         if before == after:
-            await ctx.send(f"No schedules found for movie #{number}.")
+            await ctx.send(f"No schedules found for item #{number}.")
         else:
-            await ctx.send(f"Removed all schedules for movie #{number}.")
+            await ctx.send(f"Removed all schedules for item #{number}.")
 
     @tasks.loop(seconds=30)
     async def check_schedules(self):
@@ -342,7 +342,7 @@ class Scheduler(commands.Cog):
                             except Exception:
                                 continue
                         try:
-                            msg = f"{mention} ⏰ Reminder: Scheduled movie #{s['number']} ({s.get('title', 'Unknown')}) will start in 10 minutes!"
+                            msg = f"{mention} ⏰ Reminder: Scheduled item #{s['number']} ({s.get('title', 'Unknown')}) will start in 10 minutes!"
                             await channel.send(msg.strip())
                         except Exception:
                             pass
@@ -367,7 +367,7 @@ class Scheduler(commands.Cog):
                     role_id = getattr(Config, 'WATCH_ANNOUNCE_ROLE_ID', 0)
                     mention = f'<@&{role_id}>' if role_id else ''
                     # Use .strip() so there is no leading space when mention is empty
-                    msg = f"{mention} 🎬 Scheduled movie #{s['number']} ({s.get('title', 'Unknown')}) is now playing!".strip()
+                    msg = f"{mention} 🎬 Scheduled item #{s['number']} ({s.get('title', 'Unknown')}) is now playing!".strip()
                     for cid in channel_ids:
                         channel = self.bot.get_channel(cid)
                         if not channel:
@@ -380,34 +380,18 @@ class Scheduler(commands.Cog):
                                 await channel.send(msg)
                             except Exception:
                                 pass
-                    # Try to fetch and send TMDB metadata embed
-                    title = s.get('title', None)
-                    year = None
-                    # Try to extract year from title if present (e.g. "Movie Title (2020)")
-                    import re
-                    m = re.search(r"\((\d{4})\)$", title or "")
-                    if m:
-                        year = int(m.group(1))
-                        title = title[:m.start()].strip()
-                    if title:
-                        embed = self.tmdb.get_movie_metadata(title, year, file_path=s.get('uri'))
-                        if embed:
-                            for cid in channel_ids:
-                                channel = self.bot.get_channel(cid)
-                                if not channel:
-                                    try:
-                                        channel = await self.bot.fetch_channel(cid)
-                                    except Exception:
-                                        channel = None
-                                if channel:
-                                    try:
-                                        await channel.send(embed=embed)
-                                    except Exception:
-                                        pass
+                    # Announce like a play command does. The monitor only announces on a track
+                    # or state change, so a scheduled title that was already playing got none.
+                    playback_cog = self.bot.get_cog('PlaybackCommands')
+                    if playback_cog:
+                        try:
+                            await playback_cog._announce_now_playing('command', leaf, idx + 1)
+                        except Exception as e:
+                            logger.error(f"Now Playing announce for schedule failed: {e}")
                 else:
-                    logger.warning(f"Scheduled movie #{s['number']} ({s.get('title')}) not found in playlist; no replacement match.")
+                    logger.warning(f"Scheduled item #{s['number']} ({s.get('title')}) not found in playlist; no replacement match.")
             except Exception as e:
-                logger.error(f"Error running scheduled movie: {e}")
+                logger.error(f"Error running scheduled item: {e}")
         # Remove all that have run
         self.scheduled = [s for s in self.scheduled if s["dt"] > now]
         if to_run:

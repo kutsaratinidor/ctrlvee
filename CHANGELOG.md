@@ -1,3 +1,12 @@
+## 1.34.3 - 2026-12-13
+
+### Fixed
+- **Scheduled TV episodes announced as a movie**: when a schedule started, the scheduler sent its own TMDB embed from a movie-only lookup by title, so an episode of *Percy Jackson and the Olympians* also got announced as the 2010 movie. The scheduler no longer sends that embed; its "now playing" line stays, followed by the regular Now Playing announcement, which picks TV or movie correctly.
+- **No Now Playing for a scheduled title that was already playing**: the Now Playing announcement only fired on a track or state change, so a schedule that started the title already playing got no details. The scheduler now sends the announcement itself, as play commands do.
+
+### Changed
+- **Schedule wording fits TV too**: schedule messages, help text and the confirmation card say "item" instead of "movie" (e.g. "🎬 Scheduled item #42 (…) is now playing!"), since a schedule can be an episode.
+
 ## 1.34.2 - 2026-12-11
 
 ### Fixed

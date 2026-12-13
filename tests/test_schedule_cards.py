@@ -66,7 +66,7 @@ def main():
         asyncio.run(sch.Scheduler.schedule_list_message(cog))
         assert cog.tmdb.lookup_media_embed.call_count == 10  # cached on the entries
     assert asyncio.run(sch.Scheduler.schedule_list_message(types.SimpleNamespace(scheduled=[]))) == {
-        "content": "No movies scheduled."}
+        "content": "Nothing scheduled."}
     print("ok")
 
 
