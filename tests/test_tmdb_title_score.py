@@ -34,6 +34,16 @@ assert MediaUtils.parse_movie_filename("紅高粱 (1988).mkv") == ("紅高粱", 
 assert MediaUtils.parse_tv_filename("The Office (US) S02E01.mkv")[0] == "The Office (US)"
 # Non-year bracket tags are still dropped
 assert MediaUtils.parse_tv_filename("Show [2023] S01E02 [eztv].mkv") == ("Show", 1, 2, 2023)
+# Dotted initialisms survive display cleaning (the H in V.H.S used to be dropped as a codec
+# leftover, leaving "V S"), and codec tags are still stripped
+show = MediaUtils.clean_filename_for_display
+assert show("V.H.S.2012.1080p.BluRay.x264.mkv") == "V.H.S. (2012)"
+assert show("V.H.S.94.2021.1080p.mkv") == "V.H.S. 94 (2021)"
+assert show("V H S (2012).mkv") == "V H S (2012)"
+assert show("L.A.Confidential.1997.mkv") == "L.A. Confidential (1997)"
+assert show("H.P. Lovecraft (2020).mkv") == "H.P. Lovecraft (2020)"
+assert show("Some.Movie.2019.1080p.WEB-DL.DDP5.1.H.264-NTb.mkv") == "Some Movie (2019)"
+assert show("Movie.2020.1080p.H_265.mkv") == "Movie (2020)"
 # A year-filtered search hit counts as that year even if its primary release differs
 # (TMDB's `year` matches any release date; Hamilton is Disney+ 2020, primary 2025)
 import src.services.tmdb_service as tmdb_mod

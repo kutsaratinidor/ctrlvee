@@ -1,3 +1,8 @@
+## 1.34.5 - 2026-12-15
+
+### Fixed
+- **Dotted titles like V.H.S shown as "V S"**: cleaning a filename for display dropped any lone "H" as a leftover codec tag, so *V.H.S* showed as "V S" in the voice channel status and other places that show a cleaned filename, and dotted initialisms were split up ("S W A T", "P Lovecraft"). Dotted initialisms are now kept whole ("V.H.S. 94", "S.W.A.T.", "L.A. Confidential", "H.P. Lovecraft"), and `H.264`/`H_265`-style codec tags are still removed.
+
 ## 1.34.4 - 2026-12-15
 
 ### Fixed

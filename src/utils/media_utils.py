@@ -366,8 +366,11 @@ class MediaUtils:
         # Remove AAC2.0 variants before they split into 'AAC2' and '0'
         pre = re.sub(r'(?i)\bAAC(?:[\._\s]?\d(?:[\._\s]?\d)?)\b', ' ', pre)
         # Remove codec like H.264 / H 264 / H264
-        pre = re.sub(r'(?i)\bH(?:[\.\s]?26[45])\b', ' ', pre)
+        pre = re.sub(r'(?i)\bH(?:[\._\s-]?26[45])\b', ' ', pre)
         pre = re.sub(r'(?i)\b(?:x?26[45]|HEVC|AV1)\b', ' ', pre)
+        # Keep dotted initialisms (V.H.S, S.W.A.T., L.A.) whole: shield their dots from the
+        # separator split below, so the letters aren't scattered or dropped as noise
+        pre = re.sub(r'\b(?:[A-Za-z]\.)+[A-Za-z]\b\.?', lambda m: m.group(0).replace('.', '\x00') + ' ', pre)
 
         # Normalize separators for tokenization (keep hyphens so -GROUP is intact)
         work = pre.replace('.', ' ').replace('_', ' ')
@@ -396,9 +399,6 @@ class MediaUtils:
                     continue
                 tokens.append(t)
                 continue
-            # Drop stray codec marker 'H' if it slipped through
-            if lt == 'h':
-                continue
             # Keep TV episode SxxExx tokens intact
             if RX['episode'].match(t):
                 tokens.append(t)
@@ -426,8 +426,8 @@ class MediaUtils:
         cleaned = RX['group_suffix'].sub('', cleaned)
         # Remove number sequences
         cleaned = RX['numseq'].sub(' ', cleaned)
-        # Collapse spaces
-        cleaned = ' '.join(cleaned.split())
+        # Collapse spaces, then restore the initialisms' dots
+        cleaned = ' '.join(cleaned.split()).replace('\x00', '.')
 
         # Add year back if found
         if year:
