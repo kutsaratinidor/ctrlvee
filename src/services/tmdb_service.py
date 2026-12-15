@@ -18,6 +18,12 @@ class TMDBService:
         if self.api_key:
             tmdb.API_KEY = self.api_key
 
+    @staticmethod
+    def _norm(s: str) -> str:
+        # '&' and 'and' are interchangeable in release names ("Love & Death" vs "Love.and.Death")
+        s = s.lower().replace('&', ' and ')
+        return ''.join(ch for ch in s if ch.isalnum())
+
     def _compute_title_score(self, search_title: str, item_title: str, item_original_title: str, target_year: int | None, item_year: int | None, popularity: float, vote_count: int) -> float:
         """Compute a matching score for a search result.
         
@@ -33,10 +39,7 @@ class TMDBService:
         Returns:
             A float score (higher is better, typically 0-200+)
         """
-        def norm(s: str) -> str:
-            # '&' and 'and' are interchangeable in release names ("Love & Death" vs "Love.and.Death")
-            s = s.lower().replace('&', ' and ')
-            return ''.join(ch for ch in s if ch.isalnum())
+        norm = self._norm
 
         def partial(a: str, b: str) -> float:
             # Scale by length so a short title buried in a long one ("Love and Death" in
@@ -121,9 +124,21 @@ class TMDBService:
             if year_filtered:
                 item_year = year
             item['matched_year'] = item_year
-            score = self._compute_title_score(
-                title, item.get('title') or '', item.get('original_title') or '',
-                year, item_year, item.get('popularity', 0.0), item.get('vote_count', 0),
+            names = [item.get('title') or '', item.get('original_title') or '']
+            # TMDB also matches alternative titles: "Deadly Games" (1989) is the English title of
+            # "3615 code Père Noël". Score those too, but only for year-filtered hits whose
+            # titles don't match, to keep it to an extra call or two.
+            if year_filtered and self._norm(title) not in map(self._norm, names):
+                try:
+                    alts = tmdb.Movies(item['id']).alternative_titles().get('titles') or []
+                    names += [a.get('title') or '' for a in alts]
+                except Exception as e:
+                    self.logger.debug(f"TMDB alternative titles failed for id={item.get('id')}: {e}")
+            score = max(
+                self._compute_title_score(
+                    title, name, '', year, item_year, item.get('popularity', 0.0), item.get('vote_count', 0),
+                )
+                for name in names
             )
             if best is None or score > best[0]:
                 best = (score, item)

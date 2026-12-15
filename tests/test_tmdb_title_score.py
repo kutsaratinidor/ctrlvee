@@ -44,4 +44,19 @@ tmdb_mod.tmdb.Search = _Search
 svc.logger = __import__('logging').getLogger('test')
 best_score, best = svc._find_best_movie_result('Hamilton', 2020)
 assert best_score == 150.0 and best['matched_year'] == 2020
+# A year-filtered hit that matched on an alternative title scores as an exact match
+# ("Deadly Games" 1989 is "3615 code Père Noël"), so a same-named TV show can't outscore it
+class _AltSearch:
+    def movie(self, query, year=None):
+        return {'results': [{'id': 1, 'title': 'Dial Code Santa Claus',
+                             'original_title': '3615 code Père Noël', 'release_date': '1989-11-22'}]}
+class _Movies:
+    def __init__(self, movie_id):
+        pass
+    def alternative_titles(self):
+        return {'titles': [{'title': 'Deadly Games'}, {'title': 'Game Over'}]}
+tmdb_mod.tmdb.Search = _AltSearch
+tmdb_mod.tmdb.Movies = _Movies
+best_score, best = svc._find_best_movie_result('Deadly Games', 1989)
+assert best_score == 150.0 and best['title'] == 'Dial Code Santa Claus'
 print("ok")

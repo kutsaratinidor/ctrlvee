@@ -1,3 +1,8 @@
+## 1.34.4 - 2026-12-15
+
+### Fixed
+- **Movies known by an alternative title matched as TV**: TMDB finds a movie by any of its titles, but the match score only compared the main and original titles. *Deadly Games* (1989), listed on TMDB as *Dial Code Santa Claus* (*3615 code Père Noël*), scored no title points, so the 1995 TV series *Deadly Games* won and was announced instead. When a year-matched movie's titles don't match the filename, its alternative titles are now scored too.
+
 ## 1.34.3 - 2026-12-13
 
 ### Fixed
