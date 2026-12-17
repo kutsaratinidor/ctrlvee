@@ -44,6 +44,11 @@ assert show("L.A.Confidential.1997.mkv") == "L.A. Confidential (1997)"
 assert show("H.P. Lovecraft (2020).mkv") == "H.P. Lovecraft (2020)"
 assert show("Some.Movie.2019.1080p.WEB-DL.DDP5.1.H.264-NTb.mkv") == "Some Movie (2019)"
 assert show("Movie.2020.1080p.H_265.mkv") == "Movie (2020)"
+# Presence and voice status clean VLC names that may have no extension; only video
+# extensions are cut, so a clean name stays as it is
+assert show("V.H.S") == "V.H.S"
+assert show("V.H.S. 94 (2021)", max_length=120) == "V.H.S. 94 (2021)"
+assert show("Maybe Today (2022) {imdb-tt21100400} [WEBDL-1080p][EAC3 2.0][x264]-MARK.mkv") == "Maybe Today (2022)"
 # A year-filtered search hit counts as that year even if its primary release differs
 # (TMDB's `year` matches any release date; Hamilton is Disney+ 2020, primary 2025)
 import src.services.tmdb_service as tmdb_mod
@@ -69,4 +74,28 @@ tmdb_mod.tmdb.Search = _AltSearch
 tmdb_mod.tmdb.Movies = _Movies
 best_score, best = svc._find_best_movie_result('Deadly Games', 1989)
 assert best_score == 150.0 and best['title'] == 'Dial Code Santa Claus'
+# An IMDb ID in the filename (Radarr's "{imdb-tt…}") finds the film directly, even when TMDB
+# has no title like the filename's ("Maybe Today" is listed only as "Ngayon Kaya")
+class _Find:
+    def __init__(self, imdb_id):
+        assert imdb_id == 'tt21100400'
+    def info(self, external_source):
+        return {'movie_results': [{'id': 703727, 'title': 'Ngayon Kaya'}]}
+class _MoviesInfo:
+    def __init__(self, movie_id):
+        self.movie_id = movie_id
+    def info(self):
+        return {'id': self.movie_id, 'title': 'Ngayon Kaya', 'overview': ''}
+class _NoSearch:
+    def movie(self, **kwargs):
+        raise AssertionError("title search should not run when the IMDb ID matched")
+tmdb_mod.tmdb.Find = _Find
+tmdb_mod.tmdb.Movies = _MoviesInfo
+tmdb_mod.tmdb.Search = _NoSearch
+svc.api_key = 'test'
+name = 'Maybe Today (2022) {imdb-tt21100400} [WEBDL-1080p][EAC3 2.0][x264]-MARK.mkv'
+embed = svc.get_movie_metadata('Maybe Today', 2022, file_path='file:///movies/' + name.replace(' ', '%20'))
+assert embed.title == 'Ngayon Kaya' and svc._last_match_score == 200.0
+# ...and the {imdb-…} tag stays out of the TV title
+assert MediaUtils.parse_tv_filename(name)[0] == 'Maybe Today'
 print("ok")

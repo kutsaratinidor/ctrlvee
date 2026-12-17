@@ -307,6 +307,16 @@ class TMDBService:
             return None
 
         try:
+            # Radarr names files with the IMDb ID ("{imdb-tt21100400}"): an exact match, and the
+            # only way to find films TMDB lists under another title ("Maybe Today" is "Ngayon Kaya")
+            imdb_id = re.search(r'\btt\d{7,10}\b', unquote(str(file_path or '')) + ' ' + (title or ''))
+            if imdb_id:
+                found = tmdb.Find(imdb_id.group(0)).info(external_source='imdb_id').get('movie_results') or []
+                if found:
+                    self.logger.info(f"TMDB movie match by IMDb ID {imdb_id.group(0)}: '{found[0].get('title')}'")
+                    self._last_match_score = 200.0  # above any title score, so a TV guess can't beat it
+                    return self._build_embed_from_movie_info(tmdb.Movies(found[0]['id']).info())
+
             self.logger.info(f"TMDB movie lookup: title='{title}' year={year}")
 
             # Build ordered list of (title, year) candidates to try

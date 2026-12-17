@@ -1014,7 +1014,7 @@ def _lookup_single_embed(fname: str, tv: tuple, has_explicit_episode: bool):
         if tv_title:
             embed = tmdb_service.get_tv_metadata(tv_title, tv_season, tv_year)
         elif clean_title:
-            embed = tmdb_service.get_movie_metadata(clean_title, year)
+            embed = tmdb_service.get_movie_metadata(clean_title, year, file_path=fname)
             if embed:
                 return embed, True
         else:
@@ -1023,7 +1023,7 @@ def _lookup_single_embed(fname: str, tv: tuple, has_explicit_episode: bool):
         movie_embed, movie_score = None, 0.0
         tv_embed, tv_score = None, 0.0
         if clean_title:
-            movie_embed = tmdb_service.get_movie_metadata(clean_title, year)
+            movie_embed = tmdb_service.get_movie_metadata(clean_title, year, file_path=fname)
             movie_score = getattr(tmdb_service, '_last_match_score', 0.0)
             logger.info(f"Movie lookup score: {movie_score:.1f}")
         if tv_title:

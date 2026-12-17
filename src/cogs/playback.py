@@ -731,24 +731,10 @@ class PlaybackCommands(commands.Cog):
                 except Exception:
                     progress_suffix = None
 
-                name_for_presence = title
-                if progress_suffix:
-                    # Trim to keep final presence text within safe limits (~120 chars)
-                    base = title
-                    try:
-                        suffix = f" — {progress_suffix}"
-                        max_total = 120
-                        max_base = max_total - len(suffix)
-                        if len(base) > max_base:
-                            base = base[: max(0, max_base - 3)] + "..."
-                        name_for_presence = base + suffix
-                    except Exception:
-                        name_for_presence = f"{title} — {progress_suffix}"
-
                 # Mark paused state in reason for clarity (no change to visible text)
                 reason = "progress tick (paused)" if current_state == 'paused' else "progress tick"
                 try:
-                    await self._set_presence(name_for_presence, reason=reason)
+                    await self._set_presence(title, reason=reason, progress=progress_suffix)
                 except Exception:
                     pass
 
@@ -2470,12 +2456,17 @@ class PlaybackCommands(commands.Cog):
             await ctx.send(f'Error connecting to VLC: {str(e)}')
             return False
         
-    async def _set_presence(self, name: str | None, reason: str | None = None):
+    async def _set_presence(self, name: str | None, reason: str | None = None, progress: str | None = None):
         """Set the bot's Discord presence (throttled).
 
         Args:
-            name: The activity name to show (e.g., movie title). If None, clears the activity.
+            name: The playing file's name; shown cleaned like the voice status. None clears it.
+            progress: Optional "cur/total" appended after the cleaned name.
         """
+        if name:
+            # Same cleanup as the voice channel status, so Radarr names don't show their tags
+            suffix = f" — {progress}" if progress else ""
+            name = (MediaUtils.clean_filename_for_display(name, max_length=120 - len(suffix)) or name[:120 - len(suffix)]) + suffix
         # Respect global config toggle
         try:
             if not getattr(Config, 'ENABLE_PRESENCE', True):

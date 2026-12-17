@@ -104,12 +104,13 @@ class MediaUtils:
         """Pre-clean a filename stem for title/year parsing.
 
         - Keeps a bracketed year as a plain token: "Title [1988]" -> "Title 1988"
-        - Drops other [bracketed] tracker/release tags
+        - Drops other [bracketed] tracker/release tags and {curly} Radarr ID tags
         - Drops a parenthesized non-Latin alternate title: "Red Sorghum (紅高粱)" -> "Red Sorghum",
           unless that would leave no Latin title to search with
         """
         name = re.sub(r'\[\s*((?:19|20)\d{2})\s*\]', r' \1 ', name)
         name = re.sub(r'\[[^\]]*\]', ' ', name)
+        name = re.sub(r'\{[^}]*\}', ' ', name)  # Radarr's {imdb-tt…} / {tmdb-…} tags
         without_alt = re.sub(r'\(\s*[^\x00-\x7F()]+\s*\)', ' ', name)
         if re.search(r'[A-Za-z]', without_alt):
             name = without_alt
@@ -331,7 +332,8 @@ class MediaUtils:
             Cleaned filename suitable for display
         """
         basename = os.path.basename(filename)
-        name, _ = os.path.splitext(basename)
+        # Only real video extensions: splitext would cut "V.H.S" to "V.H" when there is none
+        name = re.sub(r'(?i)\.(mkv|mp4|avi|mov|m4v|ts|m2ts|wmv|flv|webm)$', '', basename)
 
         # Precompiled regex patterns (module-level caching via function attributes)
         if not hasattr(MediaUtils, '_DISPLAY_REGEX'):

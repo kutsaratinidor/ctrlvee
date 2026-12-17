@@ -1,3 +1,11 @@
+## 1.34.6 - 2026-12-17
+
+### Fixed
+- **Movies matched by their IMDb ID**: Radarr puts the IMDb ID in filenames (`{imdb-tt21100400}`), and TMDB is now asked for that ID before any title search. *Maybe Today* (2022) is listed on TMDB only as *Ngayon Kaya*, so the title search matched an unrelated film by year alone; the ID finds the right one. Files without an ID are searched by title as before.
+- **`{…}` tags in TV searches**: Radarr's `{imdb-…}` tag was left in the title sent to the TMDB TV search; it is now stripped.
+- **Bot activity status showed the raw filename**: the "Watching" status now shows the cleaned title, like the voice channel status (e.g. "Maybe Today (2022) — 24:29/99:08" instead of the full Radarr filename with its tags).
+- **Display names without an extension cut at the last dot**: cleaning a name with no file extension treated the text after the last dot as one ("V.H.S" became "V.H"). Only video extensions are removed now.
+
 ## 1.34.5 - 2026-12-15
 
 ### Fixed
