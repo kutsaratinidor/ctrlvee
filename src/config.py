@@ -187,6 +187,9 @@ class Config:
     STATUS_TOKEN: str = os.getenv('STATUS_TOKEN', '').strip()
     # Name for this bot on the dashboard, e.g. living-room
     STATUS_LABEL: str = os.getenv('STATUS_LABEL', '').strip()
+    # Lets the dashboard run actions (POST /actions/cleanup-playlist, /actions/upgrade) on the
+    # status page's port. Empty keeps actions off; it must differ from STATUS_TOKEN.
+    CONTROL_TOKEN: str = os.getenv('CONTROL_TOKEN', '').strip()
 
     # Daily post of the /stats leaderboard to the watch announce channels, as HH:MM
     # Philippines time. Empty or "off" turns it off.
@@ -494,6 +497,7 @@ class Config:
             (
                 f"Status Page: port {cls.STATUS_PORT}, token {'set' if cls.STATUS_TOKEN else 'MISSING (page off)'}"
                 + (f", label '{cls.STATUS_LABEL}'" if cls.STATUS_LABEL else "")
+                + f", actions {'on' if cls.CONTROL_TOKEN and cls.CONTROL_TOKEN != cls.STATUS_TOKEN else 'off'}"
                 if cls.STATUS_PORT else "Status Page: Disabled"
             ),
             f"Auto Join On Start: {cls.VOICE_AUTO_JOIN_ON_START}",

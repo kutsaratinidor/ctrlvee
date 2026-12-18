@@ -909,6 +909,33 @@ async def on_voice_state_update(member, before, after):
             _last_voice_disconnect_ts = now
     except Exception as e:
         logger.warning(f"Error in voice reconnection handler: {e}")
+async def _action_cleanup_playlist() -> dict:
+    """Dashboard action: the /admin cleanup-playlist removal, as JSON."""
+    result = await asyncio.to_thread(vlc.remove_missing_playlist_items)
+    items = result.get('items', []) or []
+    return {
+        "removed": int(result.get('removed', 0)),
+        "items": [MediaUtils.clean_filename_for_display(it.get('name') or '<unknown>') for it in items[:50]],
+    }
+
+
+async def _action_upgrade() -> dict:
+    """Dashboard action: the /admin upgrade pull. On new code the bot closes a moment after
+    answering, so the reply gets out, and the process manager starts it on the new version."""
+    global _upgrade_close_task
+    restart, message = await pull_update(os.path.dirname(os.path.abspath(__file__)))
+    if restart:
+        async def close_soon():
+            await asyncio.sleep(1)
+            await bot.close()
+        _upgrade_close_task = asyncio.create_task(close_soon())  # kept so it isn't garbage-collected
+    return {"restarting": restart, "running_version": __version__, "message": message}
+
+
+_upgrade_close_task = None
+_DASHBOARD_ACTIONS = {"cleanup-playlist": _action_cleanup_playlist, "upgrade": _action_upgrade}
+
+
 async def _start_status_page() -> None:
     """The read-only status page for a dashboard, when STATUS_PORT is set. A missing
     token or a busy port only keeps the page off; the bot still starts."""
@@ -918,9 +945,19 @@ async def _start_status_page() -> None:
     if not Config.STATUS_TOKEN:
         logger.error("STATUS_PORT is set but STATUS_TOKEN is empty, so the status page stays off")
         return
+    control_token = Config.CONTROL_TOKEN
+    if control_token and control_token == Config.STATUS_TOKEN:
+        logger.error("CONTROL_TOKEN matches STATUS_TOKEN, so dashboard actions stay off; give it its own token")
+        control_token = ""
     try:
-        _status_runner = await status_server.start(_collect_status, Config.STATUS_PORT, Config.STATUS_TOKEN)
-        logger.info(f"Status page listening on port {Config.STATUS_PORT} at /status")
+        _status_runner = await status_server.start(
+            _collect_status, Config.STATUS_PORT, Config.STATUS_TOKEN,
+            actions=_DASHBOARD_ACTIONS, control_token=control_token,
+        )
+        logger.info(
+            f"Status page listening on port {Config.STATUS_PORT} at /status"
+            + (f", with actions: {', '.join(_DASHBOARD_ACTIONS)}" if control_token else "")
+        )
     except OSError as e:
         logger.error(f"Status page couldn't listen on port {Config.STATUS_PORT}: {e}")
 

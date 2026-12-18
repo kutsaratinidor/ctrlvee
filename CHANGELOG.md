@@ -1,3 +1,8 @@
+## 1.35.0 - 2026-12-17
+
+### Added
+- **Dashboard actions**: with a `CONTROL_TOKEN` set, the status page also takes `POST /actions/cleanup-playlist` and `POST /actions/upgrade`, the same work as `/admin cleanup-playlist` and `/admin upgrade`, so a dashboard can run them on several bots. Actions are off without the token, and off if it matches `STATUS_TOKEN`, so the read token can't run anything. Each action runs one at a time (a second request while it runs gets `409`) and is logged as a warning with the caller's address. An upgrade with new code answers first, then the bot closes a second later for the process manager to restart it.
+
 ## 1.34.6 - 2026-12-17
 
 ### Fixed

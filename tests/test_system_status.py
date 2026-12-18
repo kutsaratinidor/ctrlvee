@@ -85,6 +85,59 @@ async def check_server():
                 assert r.status == 200 and await r.json() == {"bot": {"version": "x"}}
             async with http.post(url, headers={"Authorization": "Bearer s3cret"}) as r:
                 assert r.status == 405  # read-only
+            async with http.post(f"http://127.0.0.1:{port}/actions/upgrade",
+                                 headers={"Authorization": "Bearer s3cret"}) as r:
+                assert r.status in (404, 405)  # no actions without a control token
+    finally:
+        await runner.cleanup()
+
+
+async def check_actions():
+    ran, gate = [], asyncio.Event()
+
+    async def cleanup():
+        ran.append("cleanup")
+        return {"removed": 2}
+
+    async def slow():
+        ran.append("slow")
+        await gate.wait()
+        return {"done": True}
+
+    async def broken():
+        raise RuntimeError("boom")
+
+    runner = await status_server.start(
+        lambda: None, 0, "read", host="127.0.0.1",
+        actions={"cleanup-playlist": cleanup, "slow": slow, "broken": broken}, control_token="ctrl",
+    )
+    base = f"http://127.0.0.1:{runner.addresses[0][1]}/actions/"
+    ctrl = {"Authorization": "Bearer ctrl"}
+    try:
+        async with aiohttp.ClientSession() as http:
+            # The read token can't run actions, nor can a missing or wrong one
+            for headers in ({}, {"Authorization": "Bearer read"}, {"Authorization": "Bearer wrong"}):
+                async with http.post(base + "cleanup-playlist", headers=headers) as r:
+                    assert r.status == 401, headers
+            assert ran == []
+            async with http.get(base + "cleanup-playlist", headers=ctrl) as r:
+                assert r.status == 405  # actions are POST only
+            async with http.post(base + "cleanup-playlist", headers=ctrl) as r:
+                assert r.status == 200 and await r.json() == {"removed": 2}
+            async with http.post(base + "nope", headers=ctrl) as r:
+                assert r.status == 404
+            async with http.post(base + "broken", headers=ctrl) as r:
+                assert r.status == 500 and await r.json() == {"error": "broken failed"}
+            # One run at a time: a second request while it runs is refused
+            first = asyncio.ensure_future(http.post(base + "slow", headers=ctrl))
+            while "slow" not in ran:
+                await asyncio.sleep(0.01)
+            async with http.post(base + "slow", headers=ctrl) as r:
+                assert r.status == 409
+            gate.set()
+            async with await first as r:
+                assert r.status == 200 and await r.json() == {"done": True}
+            assert ran == ["cleanup", "slow"]
     finally:
         await runner.cleanup()
 
@@ -150,11 +203,39 @@ def check_now_playing_details():
             assert "tmdb" not in asyncio.run(bot._collect_status())["now_playing"] and lookup.call_count == 2
 
 
+def check_bot_actions():
+    """The two actions bot.py serves: cleanup reports what it removed; upgrade closes the
+    bot only when new code landed, and only after answering."""
+    from unittest import mock
+    import bot
+
+    removed = {"removed": 2, "items": [{"name": "Heat.1995.1080p.BluRay.x264.mkv"}, {}]}
+    with mock.patch.object(bot.vlc, "remove_missing_playlist_items", lambda: removed):
+        assert asyncio.run(bot._action_cleanup_playlist()) == {"removed": 2, "items": ["Heat (1995)", "<unknown>"]}
+
+    async def upgrade(restart):
+        close = mock.AsyncMock()
+        with mock.patch.object(bot, "pull_update", mock.AsyncMock(return_value=(restart, "msg"))), \
+             mock.patch.object(bot.bot, "close", close), mock.patch.object(bot.asyncio, "sleep", mock.AsyncMock()):
+            result = await bot._action_upgrade()
+            assert not close.called  # the reply goes out first
+            if restart:
+                await bot._upgrade_close_task
+        return result, close.called
+
+    result, closed = asyncio.run(upgrade(True))
+    assert closed and result == {"restarting": True, "running_version": bot.__version__, "message": "msg"}
+    result, closed = asyncio.run(upgrade(False))
+    assert not closed and result["restarting"] is False
+
+
 def main():
     check_host()
     check_recent_errors()
     asyncio.run(check_server())
+    asyncio.run(check_actions())
     check_now_playing_details()
+    check_bot_actions()
     print("ok", host_lines(host_stats()))  # real numbers on this machine
 
 

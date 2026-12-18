@@ -130,7 +130,7 @@ STATUS_LABEL=living-room            # optional: this bot's name on the dashboard
 curl -H "Authorization: Bearer $STATUS_TOKEN" http://bot-host:8765/status
 ```
 
-It listens on every network interface so other machines on the LAN can reach it, and answers only `GET /status`, with no actions. A request without the right token gets `401`. If the port is set without a token, or the port is in use, the page stays off and the bot logs why. Use it on a network you trust; it's plain HTTP.
+It listens on every network interface so other machines on the LAN can reach it. Without a `CONTROL_TOKEN` it answers only `GET /status`, with no actions. A request without the right token gets `401`. If the port is set without a token, or the port is in use, the page stays off and the bot logs why. Use it on a network you trust; it's plain HTTP.
 
 The response holds:
 
@@ -142,6 +142,19 @@ The response holds:
 - `recently_watched`: the last 5 titles from the `/stats` Recently Watched list
 - `host`: CPU, load, memory, free disk, host uptime and the bot's own memory, as on `/system status`
 - `recent_errors`: the last 20 warnings and errors since the bot started, newest first, with values like `api_key=` and `token=` masked
+
+#### Dashboard actions
+
+Set `CONTROL_TOKEN` as well, to a different random string from `STATUS_TOKEN`, and the dashboard can run owner actions on the bot through the same port. They're off without it, and also off if it matches `STATUS_TOKEN`, so the token the dashboard reads with can't run anything.
+
+```bash
+curl -X POST -H "Authorization: Bearer $CONTROL_TOKEN" http://bot-host:8765/actions/cleanup-playlist
+```
+
+- `POST /actions/cleanup-playlist`: the `/admin cleanup-playlist` removal of missing files. Returns `removed` and the cleaned names of up to 50 removed `items`.
+- `POST /actions/upgrade`: the `/admin upgrade` pull. Returns `restarting`, the `running_version` and git's `message`. With new code the bot closes a second after answering, and your process manager (systemd, NSSM, pm2) starts it on the new version.
+
+Each action runs one at a time: asking again while it's running gets `409`. The read token, a missing token or a wrong one gets `401`, and an unknown action `404`. Every action is logged as a warning with the caller's address, so it also shows in the dashboard's recent warnings.
 
 It never includes `.env` values, hostnames or file paths.
 

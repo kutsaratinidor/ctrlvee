@@ -1,8 +1,11 @@
-"""Read-only JSON status page for a control-center dashboard, on STATUS_PORT.
+"""JSON status page for a control-center dashboard, on STATUS_PORT, plus optional actions.
 
-Uses aiohttp, which discord.py already depends on. Every request needs
-`Authorization: Bearer <STATUS_TOKEN>`; there are no actions, only GET /status.
+Uses aiohttp, which discord.py already depends on. GET /status needs
+`Authorization: Bearer <STATUS_TOKEN>`. POST /actions/<name> exists only when a
+CONTROL_TOKEN is set, and needs `Authorization: Bearer <CONTROL_TOKEN>` instead, so
+the dashboard's read token can't run anything.
 """
+import asyncio
 import collections
 import hmac
 import logging
@@ -37,12 +40,20 @@ class RecentErrors(logging.Handler):
         return list(reversed(self.records))
 
 
-async def start(collect, port: int, token: str, host: str = "0.0.0.0") -> web.AppRunner:
-    """Serve `await collect()` as JSON at GET /status. Returns the runner; `await runner.cleanup()` stops it."""
-    expected = f"Bearer {token}".encode()
+def _authorized(request: web.Request, token: str) -> bool:
+    return hmac.compare_digest(request.headers.get("Authorization", "").encode(), f"Bearer {token}".encode())
 
+
+async def start(collect, port: int, token: str, host: str = "0.0.0.0",
+                actions: dict | None = None, control_token: str = "") -> web.AppRunner:
+    """Serve `await collect()` as JSON at GET /status. Returns the runner; `await runner.cleanup()` stops it.
+
+    actions maps a name to an async function returning a JSON-able dict, served at
+    POST /actions/<name> when control_token is set. One run of each action at a time:
+    a second request while it runs gets 409.
+    """
     async def status(request: web.Request) -> web.Response:
-        if not hmac.compare_digest(request.headers.get("Authorization", "").encode(), expected):
+        if not _authorized(request, token):
             return web.json_response({"error": "unauthorized"}, status=401)
         try:
             return web.json_response(await collect())
@@ -50,8 +61,28 @@ async def start(collect, port: int, token: str, host: str = "0.0.0.0") -> web.Ap
             logger.exception("Status page failed")
             return web.json_response({"error": "status unavailable"}, status=500)
 
+    locks = {name: asyncio.Lock() for name in actions or {}}
+
+    async def action(request: web.Request) -> web.Response:
+        if not _authorized(request, control_token):
+            return web.json_response({"error": "unauthorized"}, status=401)
+        name = request.match_info["name"]
+        if name not in locks:
+            return web.json_response({"error": f"unknown action: {name}"}, status=404)
+        if locks[name].locked():
+            return web.json_response({"error": f"{name} is already running"}, status=409)
+        async with locks[name]:
+            logger.warning(f"Dashboard action '{name}' requested from {request.remote}")
+            try:
+                return web.json_response(await actions[name]())
+            except Exception:
+                logger.exception(f"Dashboard action '{name}' failed")
+                return web.json_response({"error": f"{name} failed"}, status=500)
+
     app = web.Application()
     app.router.add_get("/status", status)
+    if actions and control_token:
+        app.router.add_post("/actions/{name}", action)
     runner = web.AppRunner(app, access_log=None)
     await runner.setup()
     await web.TCPSite(runner, host, port).start()
