@@ -253,6 +253,31 @@ class StatsService:
                     user.setdefault("finished_on", {})[title_key] = when.date().isoformat()
                 del user["progress"][title_key]
 
+    def set_aside(self, keys: set) -> int:
+        """Stop counting these ladder keys, keeping their data under each person's "set_aside".
+        Returns how many entries moved."""
+        moved = 0
+        for user_id, user in self.users.items():
+            fields = {
+                "finished": {k: True for k in user["finished"] if k in keys},
+                "progress": {k: v for k, v in user["progress"].items() if k in keys},
+                "finished_on": {k: v for k, v in user.get("finished_on", {}).items() if k in keys},
+                "seconds": {k: v for k, v in self.titles["seconds"].get(user_id, {}).items() if k in keys},
+            }
+            if not any(fields.values()):
+                continue
+            for field, entries in fields.items():
+                user.setdefault("set_aside", {}).setdefault(field, {}).update(entries)
+                moved += len(entries)
+            user["finished"] = [k for k in user["finished"] if k not in keys]
+            for source, field in ((user["progress"], "progress"), (user.get("finished_on"), "finished_on"),
+                                  (self.titles["seconds"].get(user_id), "seconds")):
+                for key in fields[field]:
+                    del source[key]
+        if moved:
+            self.save()
+        return moved
+
     def _titles(self, user_id: str) -> tuple[set, set]:
         """(finished, unfinished) ladder keys, all-time. Titles seen for under
         RECENT_MIN_SECONDS are left out, so channel-hops don't count."""

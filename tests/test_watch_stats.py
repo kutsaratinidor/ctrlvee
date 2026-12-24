@@ -151,7 +151,42 @@ def main():
     assert stats_title_key(_leaf("Heat (1995).mkv")) != stats_title_key(_leaf("Heat (2030).mkv"))
     assert stats_title_key(_leaf("Show.S01E01.mkv")) != stats_title_key(_leaf("Show.S01E02.mkv"))
     assert stats_title_key(None) is None
+    # A year before the episode doesn't merge the show into one title; other keys stay as they were
+    for name, key in (("Dark Matter (2024) - S02E03 - Title.mkv", "dark matter s02e03|2024"),
+                      ("Dark.Matter.2024.S02E04.1080p.mkv", "dark matter s02e04|2024"),
+                      ("Dark.Matter.S02E03.1080p.mkv", "dark matter s02e03|"), ("Ranma 1x04.mkv", "ranma 1x04|"),
+                      ("Heat (1995).mkv", "heat|1995")):
+        assert stats_title_key(_leaf(name)) == key, name
+        assert (StatsService._key_view(key)[0] == view_info(_leaf(name))[0]), name
+    check_merged_shows()
     print("ok")
+
+
+def check_merged_shows():
+    """Old keys that made a whole show one movie are set aside, once, and never a real movie's."""
+    with tempfile.TemporaryDirectory() as tmp:
+        stats = StatsService(os.path.join(tmp, "stats.json"))
+        when = datetime(2026, 12, 24, 20)
+        for name in ("Dark Matter (2024) - S02E03.mkv", "Fargo (1996) - S01E01.mkv", "Fargo (1996).mkv", "Heat (1995).mkv"):
+            stats.record_view(*view_info(_leaf(name)), {1: "Ann"}, 600, when)["uri"] = f"file:///x/{name.replace(' ', '%20')}"
+            stats.record_view(*view_info(_leaf(name)), {1: "Ann"}, 600, when)  # the uri is copied on the next tick
+        old = ["dark matter|2024", "fargo|1996", "heat|1995"]
+        stats.users = {
+            "1": {"name": "Ann", "seconds": 9000, "finished": list(old), "progress": {}, "finished_on": {k: "2026-12-24" for k in old}},
+            "2": {"name": "Bob", "seconds": 900, "finished": [], "progress": {"dark matter|2024": list(range(9)), "heat|1995": [1]}},
+        }
+        stats.titles["seconds"]["2"] = {"dark matter|2024": {"": 540}}
+        StatsCommands(mock.Mock(), mock.Mock(), stats)
+        stats = StatsService(stats.path)
+        ann, bob = stats.users["1"], stats.users["2"]
+        assert ann["finished"] == ["fargo|1996", "heat|1995"] and set(ann["finished_on"]) == set(ann["finished"])
+        assert bob["progress"] == {"heat|1995": [1]} and stats.titles["seconds"]["2"] == {}
+        assert ann["set_aside"]["finished"] == {"dark matter|2024": True}
+        assert bob["set_aside"]["progress"] == {"dark matter|2024": list(range(9))}
+        assert bob["set_aside"]["seconds"] == {"dark matter|2024": {"": 540}} and ann["seconds"] == 9000
+        with mock.patch.object(stats, "save") as save:
+            StatsCommands(mock.Mock(), mock.Mock(), stats)
+        assert not save.called
 
 
 def check_recently_viewed():

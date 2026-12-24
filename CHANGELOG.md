@@ -1,3 +1,8 @@
+## 1.40.1 - 2026-12-24
+
+### Fixed
+- **Shows counted as movies**: episodes named like `Dark Matter (2024) - S02E03`, with a year before the episode, all counted as one movie, and finishing one episode finished the show. Each episode now counts on its own in `/stats` and the recaps. Old entries that belong to a known show stop counting, so movie and finished totals can go down; which episodes they were wasn't recorded. They are kept under `set_aside` in `watch_stats.json`. Watch hours are unchanged.
+
 ## 1.40.0 - 2026-12-24
 
 ### Changed

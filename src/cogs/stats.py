@@ -26,8 +26,32 @@ def stats_title_key(item) -> str | None:
     upgrades, and SxxEyy stays in the parsed title, so episodes count separately."""
     if item is None:
         return None
-    key = _title_key(item.get('uri') or item.get('name'))
-    return f"{key[0]}|{key[1] or ''}" if key else None
+    raw = item.get('uri') or item.get('name')
+    key = _title_key(raw)
+    if not key:
+        return None
+    title, year = key
+    _, season, episode, _ = MediaUtils.parse_tv_filename(unquote(raw))
+    if episode and not MediaUtils.parse_tv_filename(title)[2]:
+        # "Show (2024) - S02E03": the movie title stops at the year, before the episode
+        title = f"{title} s{season or 0:02d}e{episode:02d}"
+    return f"{title}|{year or ''}"
+
+
+def _set_aside_merged_shows(stats) -> None:
+    """Until 1.40.1 every episode of a show with a year in its filename shared one ladder key that
+    looked like a movie's. Stop counting the ones a known episode file shows to be a series."""
+    entries = [*stats.titles["info"].items()]
+    entries += [(e["key"], e) for e in [*stats.recent, *(h for titles in stats.history.values() for h in titles)]]
+    films = {key for key, e in entries if e.get("uri") and not key.startswith("tv|")}
+    merged = set()
+    for key, entry in entries:
+        old = _title_key(entry["uri"]) if key.startswith("tv|") and entry.get("uri") else None
+        if old and not MediaUtils.parse_tv_filename(old[0])[2]:
+            merged.add(f"{old[0]}|{old[1] or ''}")
+    moved = stats.set_aside(merged - films)
+    if moved:
+        logger.info(f"Set aside {moved} old entries that counted a whole show as one movie")
 
 
 def view_info(item):
@@ -573,6 +597,8 @@ class StatsCommands(commands.Cog):
         self.bot = bot
         self.vlc = vlc
         self.stats = stats
+        if stats is not None:
+            _set_aside_merged_shows(stats)
         self.tmdb = tmdb
         self.genres = genres
         self._empty_since = None  # monotonic time the room last went watcher-free
