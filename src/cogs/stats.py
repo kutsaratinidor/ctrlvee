@@ -417,9 +417,10 @@ def _announce_text() -> str:
     return f"📊 **Daily watch stats** · run {command} anytime to see the latest"
 
 
-def _year_end_text() -> str:
+def _year_end_text(period: str) -> str:
     command = "`/wrapped`" if Config.ENABLE_SLASH_COMMANDS else f"`{Config.DISCORD_COMMAND_PREFIX}wrapped`"
-    return f"🎆 **Happy New Year!** Here's everything we've watched so far · run {command} for your own recap"
+    watched = f"what we watched in {period}" if period else "everything we've watched so far"
+    return f"🎆 **Happy New Year!** Here's {watched} · run {command} for your own recap"
 
 
 class StatsCommands(commands.Cog):
@@ -449,11 +450,13 @@ class StatsCommands(commands.Cog):
     @tasks.loop(hours=24)  # replaced by the configured time of day in cog_load
     async def _announce(self):
         """Post the leaderboard to the watch announce channels, once there's anything on it.
-        On December 31 the server recap follows it."""
+        On December 31 the server's recap of the year follows it."""
         if not self.stats.ladders()[0]:
             return
         today = datetime.now(PH_TZ)
-        year_end = (today.month, today.day) == (12, 31)
+        # 2026 has dates for its last week only, so that year's post covers all time
+        period = str(today.year) if today.year >= 2027 else ""
+        year_end = (today.month, today.day) == (12, 31) and self.stats.server_wrapped(period) is not None
         for channel_id in Config.get_announce_channel_ids():
             try:
                 channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
@@ -461,8 +464,8 @@ class StatsCommands(commands.Cog):
                 await channel.send(content=_announce_text(), **await build_stats_message(self.stats))
                 logger.info(f"Posted daily stats to channel {channel_id}")
                 if year_end:
-                    await channel.send(content=_year_end_text(), **await build_server_wrapped_message(
-                        self.stats, channel.guild.name, self.tmdb, self.genres
+                    await channel.send(content=_year_end_text(period), **await build_server_wrapped_message(
+                        self.stats, channel.guild.name, self.tmdb, self.genres, period
                     ))
                     logger.info(f"Posted the year-end recap to channel {channel_id}")
             except Exception:

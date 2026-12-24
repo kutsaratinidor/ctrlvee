@@ -417,10 +417,10 @@ def check_daily_announcement():
                 sent[self.cid] = kwargs
                 log.append((self.cid, kwargs["content"][0]))
 
-        def on(day):
+        def on(day, year=2026):
             # Pin "now" in the cog; 23:59 PH time so a UTC mix-up would show as the wrong day
             clock = mock.Mock(wraps=datetime)
-            clock.now.side_effect = lambda tz: datetime(2026, 12, day, 23, 59, tzinfo=tz)
+            clock.now.side_effect = lambda tz: datetime(year, 12, day, 23, 59, tzinfo=tz)
             return mock.patch.object(stats_cog, "datetime", clock)
 
         log = []
@@ -449,6 +449,16 @@ def check_daily_announcement():
                 asyncio.run(cog._announce.coro(cog))
             assert log == [(1, "📊"), (1, "🎆"), (3, "📊"), (3, "🎆")]
             assert sent[1]["embed"].title == "🎁 Movie Club's CtrlVee Wrapped"
+            assert "everything we've watched so far" in sent[1]["content"]
+            # From 2027 it's that year's recap, and nothing if the year was empty
+            log.clear()
+            with on(31, 2027):
+                asyncio.run(cog._announce.coro(cog))
+                assert log == [(1, "📊"), (3, "📊")]
+                stats.record({1: "Ann"}, None, 0, 0, 1800, datetime(2027, 6, 1, 20))
+                asyncio.run(cog._announce.coro(cog))
+            assert sent[1]["embed"].title == "🎁 Movie Club's CtrlVee Wrapped · 2027"
+            assert sent[1]["embed"].description.startswith("**0.5 h**") and "in 2027" in sent[1]["content"]
             sent = daily
         assert sorted(sent) == [1, 3]
         assert sent[1]["content"].startswith("📊 **Daily watch stats**") and "`/stats`" in sent[1]["content"]

@@ -503,7 +503,7 @@ Both recaps take a period: `this month`, `last month`, `this year`, `last year`,
 
 The first start with history rebuilds it from what's already stored: the Recently Watched list (with dates and time), then each person's finished and part-watched titles from `watch_stats.json` that the list no longer holds. Those have no date, and finished ones show no hours, since their minutes aren't kept once finished. To rebuild again, stop the bot and delete `watch_stats_history.json`.
 
-So people know the board exists, the bot posts it to `WATCH_ANNOUNCE_CHANNEL_ID` once a day at `STATS_ANNOUNCE_TIME` (HH:MM, Philippines time, default `20:00`), with a reminder that `/stats` works anytime. It's a fixed time of day rather than an interval, so restarting the bot doesn't move it. Nothing is posted until someone has watch time. On December 31 the `/server-wrapped` recap (all-time, not just that year) is posted right after it; if the bot is offline at that time, it's skipped. Set `STATS_ANNOUNCE_TIME=off` to turn both off.
+So people know the board exists, the bot posts it to `WATCH_ANNOUNCE_CHANNEL_ID` once a day at `STATS_ANNOUNCE_TIME` (HH:MM, Philippines time, default `20:00`), with a reminder that `/stats` works anytime. It's a fixed time of day rather than an interval, so restarting the bot doesn't move it. Nothing is posted until someone has watch time. On December 31 the `/server-wrapped` recap of that year is posted right after it (all time in 2026, which only has dates for its last week), unless nothing was watched that year; if the bot is offline at that time, it's skipped. Set `STATS_ANNOUNCE_TIME=off` to turn both off.
 
 ### Movie and TV Requests (Slash Only)
 

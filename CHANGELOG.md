@@ -1,3 +1,8 @@
+## 1.38.1 - 2026-12-24
+
+### Changed
+- **Year-end post covers the year**: from 2027 on, the December 31 post shows the server recap for that year instead of all time, and is skipped if nothing was watched that year. The 2026 post stays all-time, since dates were only recorded for its last week.
+
 ## 1.38.0 - 2026-12-24
 
 ### Added
