@@ -18,7 +18,7 @@ from unittest import mock  # noqa: E402
 
 import discord  # noqa: E402
 
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
 
 from src.cogs import stats as stats_cog  # noqa: E402
 from src.cogs.stats import StatsCommands, build_stats_embed, stats_title_key, tmdb_card, view_info  # noqa: E402
@@ -566,7 +566,8 @@ def check_history():
         assert (data["rank"], data["watchers"], data["finished"], data["unfinished"]) == (2, 3, 2, 2)
         assert data["movies"] == {"heat|1995", "alien|1979", "seven|1995"} and data["episodes"] == 1
         assert data["decades"] == {1990: 2, 1970: 1} and data["twin"] == ("B_b", 2)
-        assert [h["key"] for h in data["top"]] == ["heat|1995", "tv|the office|2", "seven|1995"]
+        assert [h["key"] for h in data["top_movies"]] == ["heat|1995", "seven|1995"]
+        assert [h["key"] for h in data["top_shows"]] == ["tv|the office|2"]
         assert stats.wrapped(9) is None and stats.wrapped(404) is None
 
         genres = GenreService(path=os.path.join(tmp, "genres.json"))
@@ -575,7 +576,7 @@ def check_history():
         embed = asyncio.run(stats_cog.build_wrapped_message(stats, ann, None, genres))["embed"]
         fields = {f.name: f.value for f in embed.fields}
         assert "**1.** Heat (1995) — 1.7 h" in embed.description
-        assert "**2.** The Office · S02 — 0.1 h" in embed.description  # the season, not one episode
+        assert "**📺 Top TV shows**\n**1.** The Office · S02 — 0.1 h" in embed.description  # the season, not one episode
         assert fields["🎭 Top genres"] == "Crime (2)\nMystery (1)"
         assert fields["👯 Watch twin"] == "B\\_b\n2 titles in common"
         assert "🌙 Peak hour" not in fields  # nothing recorded by hour yet
@@ -599,10 +600,10 @@ def check_history():
         data = stats.server_wrapped()
         assert data["seconds"] == 7200 + 2460 + 9000 + 1800 + 60 and data["watchers"] == 3
         assert (data["finished"], data["unfinished"], len(data["movies"])) == (2, 3, 4)
-        assert data["top"][0]["key"] == "seven|1995" and data["top"][0]["seconds"] == 7500
-        assert data["top"][0]["poster"] == "p" and data["duo"] == ("B_b", "Ann", 2)
+        assert data["top_movies"][0]["key"] == "seven|1995" and data["top_movies"][0]["seconds"] == 7500
+        assert data["top_movies"][0]["poster"] == "p" and data["duo"] == ("B_b", "Ann", 2)
         assert data["hours"][12] == 300 + 60 + 1800
-        data["top"][0]["seconds"] = 0  # a copy: the stored history mustn't change
+        data["top_movies"][0]["seconds"] = 0  # a copy: the stored history mustn't change
         assert stats.history["2"][0]["seconds"] == 7200
         lookups = []
         with mock.patch.object(stats_cog, "tmdb_card", lambda tmdb, item: lookups.append(item) or {"poster": None}), \
@@ -633,7 +634,7 @@ def check_history():
         stats = StatsService(stats.path, excluded=[9])
         assert all(h["key"] != "old|2001" for h in stats.history["3"])
         assert stats.titles["seconds"]["3"]["old|2001"] == {"2026-11": 4000, "2026-12": 4000}
-        first = stats.wrapped(3)["top"][0]
+        first = stats.wrapped(3)["top_movies"][0]
         assert (first["key"], first["seconds"], first["title"], first["poster"]) == ("old|2001", 8000, "Old", "p")
 
         # Periods: only what's dated inside them; undated time (above) is all-time only
@@ -666,7 +667,7 @@ def check_history():
         assert stats.wrapped(1)["buddy"] == ("Bob", 3660) and stats.wrapped(1)["hours"][3] == 99999
         server = stats.server_wrapped("2027")
         assert server["leaders"] == [("Bob", 7200), ("Ann", 3600)] and server["seconds"] == 10800
-        assert [t["key"] for t in server["top"]] == ["alien|1979", "heat|1995"]
+        assert [t["key"] for t in server["top_movies"]] == ["alien|1979", "heat|1995"]
 
         embed = asyncio.run(stats_cog.build_wrapped_message(stats, ann, period="2026-12"))["embed"]
         fields = {f.name: f.value for f in embed.fields}
@@ -687,32 +688,67 @@ def check_history():
         star = types.SimpleNamespace(id=1, display_name="日本 🎬", name="ann.b")
         with mock.patch.object(wrapped_poster.requests, "get", _Downloads()), mock.patch.object(wrapped_poster, "render", render):
             message = asyncio.run(stats_cog.build_wrapped_message(stats, star, period="2026-12"))
-            assert Image.open(message["file"].fp).size == (1080, 1600)
-            assert calls[-1][:3] == ("ann.b in", "December 2026", "")
-            assert ("Co-starring", "Bob", "1.0 hours on the same couch") in calls[-1][3]
-            assert message["embed"].description.startswith("**1.** [Heat](https://t/heat)") and not message["embed"].fields
-            assert "· S02" in message["embed"].description and "December 2026" in message["file"].description
+            # Ann's one show has no poster to draw, so its list goes out alone
+            assert len(calls) == 2 and len(message["files"]) == 1 and message["embeds"][1].image.url is None
+            stats.set_history_poster(1, "tv|the office|2", {"title": "The Office", "poster": "https://image.tmdb.org/t/p/w500/office.jpg"})
+            calls.clear()
+            message = asyncio.run(stats_cog.build_wrapped_message(stats, star, period="2026-12"))
+            assert [Image.open(f.fp).size for f in message["files"]] == [(1080, 1600)] * 2
+            main, tv = sorted(calls, key=lambda c: c[1] == "On TV")  # drawn at the same time, in either order
+            assert main[:3] == ("ann.b in", "December 2026", "") and tv[:2] == ("ann.b in December 2026", "On TV")
+            assert ("Co-starring", "Bob", "1.0 hours on the same couch") in main[3]
+            assert tv[3] == [("Running time", "1.0 hours", "1 season of 1 show"), ("Most watched", "The Office", "S02, 1.0 hours")]
+            assert (main[6], [t[0] for t in main[7]]) == ("Movies", ["Heat"])
+            assert (tv[6], [t[0] for t in tv[7]]) == ("TV shows", ["The Office S02"])
+            first, second = message["embeds"]
+            assert first.description.startswith("**🎬 Top movies**\n**1.** [Heat](https://t/heat)") and not first.fields
+            assert "Office" not in first.description and second.description.startswith("**📺 Top TV shows**\n**1.** The Office · S02")
+            assert [e.image.url for e in (first, second)] == [f"attachment://{f.filename}" for f in message["files"]]
+            assert "December 2026" in message["files"][0].description
             asyncio.run(stats_cog.build_wrapped_message(stats, star))
-            assert calls[-1][:2] == ("ann.b is", stats_cog._persona(stats.wrapped(1))[1])
+            assert ("ann.b is", stats_cog._persona(stats.wrapped(1))[1]) in [c[:2] for c in calls]
             message = asyncio.run(stats_cog.build_server_wrapped_message(stats, "Club 🍿"))
-            assert calls[-1][:2] == ("Everyone in", "Club") and [f.name for f in message["embed"].fields] == ["🏆 Top watchers"]
+            assert ("Everyone in", "Club") in [c[:2] for c in calls]
+            assert ("Biggest fan", "Ann", "1.0 hours of TV") in next(c for c in calls if c[:2] == ("Club", "On TV"))[3]
+            assert [[f.name for f in e.fields] for e in message["embeds"]] == [["🏆 Top watchers"], []]
+            # Movies only, or shows only: a single poster
+            for kind, heading in (("tv|", "Movies"), ("heat", "TV shows")):
+                kept = {u: {k: m for k, m in t.items() if not k.startswith(kind)} for u, t in stats.titles["seconds"].items()}
+                calls.clear()
+                with mock.patch.dict(stats.titles, seconds=kept):
+                    message = asyncio.run(stats_cog.build_wrapped_message(stats, star, period="2026-12"))
+                assert len(message["embeds"]) == len(message["files"]) == 1 and [c[6] for c in calls] == [heading]
+            # Someone else who saw the same season
+            stats.record_view("tv|the office|2", "The Office", "S02E03", {2: "Bob"}, 600, dec)
+            assert stats.wrapped(1, "2026-12")["tv_twin"] == ("Bob", 1) and stats.server_wrapped()["tv_fan"] == ("Ann", 3600)
+            assert (stats.server_wrapped()["tv_seconds"], stats.server_wrapped()["seasons"]) == (4200, 1)
         # No poster loads, or drawing breaks: the regular card
         for broken in (mock.patch.object(wrapped_poster, "_download", return_value=None),
                        mock.patch.object(wrapped_poster, "render", side_effect=RuntimeError("boom"))):
             with broken, mock.patch.object(wrapped_poster.requests, "get", _Downloads()):
                 message = asyncio.run(stats_cog.build_wrapped_message(stats, ann))
-            assert "Most watched" in message["embed"].description and message["embed"].fields
+            assert "Top movies" in message["embed"].description and message["embed"].fields
 
         # Strips fill the poster and follow the hours, but stay wide enough to label
         for seconds in ([5], [9, 1], [100, 1, 1, 1, 1], [40, 30, 20, 9, 3], [1] * 5):
             widths = wrapped_poster.strip_widths(seconds)
-            assert sum(widths) == 1080 - 6 * (len(seconds) - 1) and min(widths) >= 150, widths
+            assert sum(widths) == 1080 - 6 * (len(seconds) - 1) and min(widths) >= 172, widths
             assert widths == sorted(widths, reverse=True) or len(set(seconds)) == 1
-        for text, expected in (("Zoë 🎬 Bell", "Zoë Bell"), ("𝓐𝓷𝓷", "Ann"), ("日本", "x"), ("🎬!", "x"), ("", "x"), (None, "x")):
+        for text, expected in (("Zoë 🎬 Bell", "Zoë Bell"), ("𝓐𝓷𝓷", "Ann"), ("日本", "x"), ("🎬!", "x"), ("", "x"), (None, "x"),
+                               ("S✧. *:･ﾟ", "S"), ("Ranma½", "Ranma½"), ("AT&T", "AT&T"), ("Who?", "Who?")):
             assert wrapped_poster.printable(text, "x") == expected, text
+        assert [wrapped_poster.hours_text(s) for s in (35819, 35820, 36000)] == ["9.9", "10", "10"]
+        # One font for every line of a title, and the longest line fits
+        draw = ImageDraw.Draw(Image.new("RGB", (1, 1)))
+        for name in ("After Hours Club", "2026", "The Saturday Night Movie Club", "Supercalifragilistic", "W" * 25):
+            rows = wrapped_poster._title_rows(name)
+            font, tracking = wrapped_poster._title_font(draw, rows)
+            assert all(draw.textlength(row, font) - (len(row) - 1) * font.size * tracking <= 1080 - 2 * 56 for row in rows), name
+        assert wrapped_poster._title_rows("After Hours Club") == ["After Hours", "Club"]
+        assert wrapped_poster._title_rows("The Binge-Watcher") == ["The Binge-", "Watcher"]
         # Every style has its color, so renaming one can't silently lose it
         source = open(stats_cog.__file__, encoding="utf-8").read()
-        assert all(f'"{style}"' in source for style in wrapped_poster.INKS) and len(wrapped_poster.INKS) == 6
+        assert all(f'"{style}"' in source for style in wrapped_poster.INKS) and len(wrapped_poster.INKS) == 7
 
         clock = mock.Mock(wraps=datetime)
         clock.now.side_effect = lambda tz: datetime(2027, 1, 31, 12, tzinfo=tz)

@@ -1,3 +1,12 @@
+## 1.40.0 - 2026-12-24
+
+### Changed
+- **Movies and TV shows get their own poster**: `/wrapped`, `/server-wrapped` and the year-end post now rank a top 5 of each, so a binged show no longer pushes out a movie several people watched. Shows are on a second poster, "On TV", with TV hours, seasons, the most-watched season and the biggest fan. Someone who only watched one kind gets one poster.
+- **Easier-to-read posters**: small text is bigger for phones and uses fewer sizes. A two-line title has one size and letter width instead of stretching each line, and breaks more evenly. Long names are condensed to fit.
+
+### Fixed
+- Poster text had cramped word gaps and credits that sat slightly off each other's line, "10.0 h" could appear beside "10 h", "Ranma½" became "Ranma1/2", and decorated names left stray punctuation.
+
 ## 1.39.0 - 2026-12-24
 
 ### Changed

@@ -138,6 +138,7 @@ WATCHED_MAX = 16  # /watched grid: up to 4x4
 WATCHED_FILENAME = "watched.jpg"
 WRAPPED_FILENAME = "wrapped.jpg"
 POSTER_FILENAME = "wrapped.png"
+TV_POSTER_FILENAME = "wrapped-tv.png"
 
 
 def _history_line(rank: int, entry: dict) -> str:
@@ -307,11 +308,14 @@ def _wrapped_card(name: str, period: str) -> discord.Embed:
     )
 
 
-def _top_lines(top: list) -> str:
-    return "\n\n**Most watched**\n" + "\n".join(
-        f"{_season_line(rank, e)} — {e['seconds'] / 3600:.1f} h"
-        for rank, e in enumerate(top, 1)
-    ) if top else ""
+def _top_lines(data: dict) -> str:
+    """The most-watched movies and shows, each ranked under its own heading."""
+    return "\n\n".join(
+        f"**{heading}**\n" + "\n".join(
+            f"{_season_line(rank, e)} — {e['seconds'] / 3600:.1f} h" for rank, e in enumerate(top, 1)
+        )
+        for heading, top in (("🎬 Top movies", data["top_movies"]), ("📺 Top TV shows", data["top_shows"])) if top
+    )
 
 
 def _hour_label(hour: int) -> str:
@@ -360,14 +364,47 @@ def _season_line(rank: int, entry: dict) -> str:
     return _recent_line(rank, {**entry, "episode": (entry.get("episode") or "").split("E")[0]})
 
 
-async def _with_poster(card: discord.Embed, data: dict, genres, period: str, lead: str, title: str,
-                       tagline: str, detail: str, partner: tuple | None) -> dict:
-    """Keyword arguments for send(): the recap as a movie poster, with links to its titles
-    underneath. Falls back to `card` over the plain poster grid when it can't be drawn."""
+async def _draw_poster(filename: str, period: str, lead: str, title: str, tagline: str, credits: list,
+                       extras: list, heading: str, entries: list, hours: dict | None = None) -> discord.File:
+    """A recap poster as an attachment, with its text for screen readers. Raises when it can't be drawn."""
+    from ..utils import wrapped_poster as wp
+    top = [(_strip_name(e, wp.printable), e["seconds"], e.get("poster")) for e in entries]
+    footer = f"CtrlVee Wrapped, {period_label(period) or 'all time'}"
+    image = await asyncio.to_thread(wp.render, lead, title, tagline, credits, extras, footer, heading, top, hours)
+    alt = f"{lead} {title}. {tagline} " + " ".join(f"{a}: {b}{', ' + c if c else ''}." for a, b, c in credits)
+    return discord.File(io.BytesIO(image), filename=filename, description=" ".join(alt.split())[:1000])
+
+
+def _tv_poster(data: dict, period: str, name: str, fan: tuple | None):
+    """Coroutine drawing the "On TV" poster of the top shows."""
+    from ..utils.wrapped_poster import hours_text, printable
+    best = data["top_shows"][0]
+    season = (best.get("episode") or "").split("E")[0]
+    credits = [
+        ("Running time", f"{hours_text(data['tv_seconds'])} hours", f"{_count(data['seasons'], 'season')} of {_count(data['shows'], 'show')}"),
+        ("Most watched", _strip_name({**best, "episode": None}, printable), f"{season + ', ' if season else ''}{hours_text(best['seconds'])} hours"),
+    ]
+    if fan:
+        credits.append(fan)
+    return _draw_poster(
+        TV_POSTER_FILENAME, period, f"{name} in {period_label(period)}" if period else name, "On TV", "",
+        credits, [], "TV shows", data["top_shows"],
+    )
+
+
+async def _with_posters(card: discord.Embed, data: dict, genres, period: str, name: str, lead: str, title: str,
+                        tagline: str, detail: str, partner: tuple | None, tv_fan: tuple | None) -> dict:
+    """Keyword arguments for send(): the recap as a movie poster and, for someone who watched
+    both, another one for TV shows; each in a card with links to its titles. Falls back to `card`
+    over the plain poster grid when the first can't be drawn. `name` is who the TV poster is about."""
+    # Someone who only watched TV gets their shows on the first poster, and no second one
+    movies, shows = data["top_movies"], data["top_shows"]
+    both = bool(movies and shows)
     try:
         from ..utils import wrapped_poster as wp
-        top = [(_strip_name(e, wp.printable), e["seconds"], e.get("poster")) for e in data["top"][:wp.TOP_TITLES]]
-        counts = [(len(data["movies"]), "movie"), (data["shows"], "show") if period else (data["episodes"], "episode")]
+        counts = [(len(data["movies"]), "movie")]
+        if not both:
+            counts.append((data["shows"], "show") if period else (data["episodes"], "episode"))
         seen = [_count(n, noun) for n, noun in counts if n]
         tally = Counter(g for key in sorted(data["movies"]) for g in genres.genres_for_key(key)) if genres else Counter()
         kinds = [g for g, _ in tally.most_common(3)]
@@ -389,19 +426,30 @@ async def _with_poster(card: discord.Embed, data: dict, genres, period: str, lea
             extras.insert(0, f"{', '.join(kinds)}.")
         if data["streak"] > 1:
             extras.append(f"Longest streak: {data['streak']} days.")
-        label = period_label(period) or "all time"
-        image = await asyncio.to_thread(
-            wp.render, lead, title, tagline, credits, extras, f"CtrlVee Wrapped, {label}", top, data["hours"],
-        )
+        drawings = [_draw_poster(
+            POSTER_FILENAME, period, lead, title, tagline, credits, extras,
+            "Movies" if movies else "TV shows", movies or shows, data["hours"],
+        )]
+        if both:
+            drawings.append(_tv_poster(data, period, name, tv_fan))
+        files = await asyncio.gather(*drawings, return_exceptions=True)
+        if isinstance(files[0], BaseException):
+            raise files[0]
     except Exception:
         logger.exception("Wrapped poster failed; sending the card instead")
-        return await _with_grid(card, data["top"], WRAPPED_FILENAME)
+        return await _with_grid(card, movies + shows, WRAPPED_FILENAME)
     links = discord.Embed(
-        title=card.title, color=card.color,
-        description="\n".join(_season_line(rank, e) for rank, e in enumerate(data["top"][:len(top)], 1)),
-    ).set_footer(text=card.footer.text)
-    alt = f"{lead} {title}. {tagline} " + " ".join(f"{a}: {b}{', ' + c if c else ''}." for a, b, c in credits)
-    return {"embed": links, "file": discord.File(io.BytesIO(image), filename=POSTER_FILENAME, description=" ".join(alt.split())[:1000])}
+        title=card.title, color=card.color, description=_top_lines({**data, "top_shows": [] if both else shows}),
+    ).set_footer(text=card.footer.text).set_image(url=f"attachment://{POSTER_FILENAME}")
+    if not both:
+        return {"embeds": [links], "files": files}
+    tv = discord.Embed(color=discord.Color.dark_purple(), description=_top_lines({**data, "top_movies": []}))
+    if isinstance(files[1], BaseException):
+        # The list of shows still goes out, just without its poster
+        logger.error("TV poster failed; sending its list without it", exc_info=files.pop())
+    else:
+        tv.set_image(url=f"attachment://{TV_POSTER_FILENAME}")
+    return {"embeds": [links, tv], "files": files}
 
 
 async def build_wrapped_message(stats, user, tmdb=None, genres=None, period: str = "") -> dict:
@@ -411,10 +459,10 @@ async def build_wrapped_message(stats, user, tmdb=None, genres=None, period: str
     card = _wrapped_card(_display_name(user), period)
     if data is None:
         return {"embed": card}
-    await _fill_history_posters(stats, [user.id], data["top"], tmdb)
+    await _fill_history_posters(stats, [user.id], data["top_movies"] + data["top_shows"], tmdb)
     # The watching style needs unfinished titles, which have no dates
     emoji, style, line = ("", "", "") if period else _persona(data)
-    card.description = ("" if period else f"{emoji} **{style}**: {line}") + _top_lines(data["top"])
+    card.description = ("" if period else f"{emoji} **{style}**: {line}\n\n") + _top_lines(data)
     card.add_field(name="⏱️ Watch time", value=f"{data['seconds'] / 3600:.1f} h\n#{data['rank']} of {data['watchers']} in the room")
     if data["twin"]:
         name, n = data["twin"]
@@ -423,7 +471,7 @@ async def build_wrapped_message(stats, user, tmdb=None, genres=None, period: str
         name, seconds = data["buddy"]
         card.add_field(name="🛋️ Couch buddy", value=f"{discord.utils.escape_markdown(name)}\n{seconds / 3600:.1f} h together")
     _add_recap_fields(card, data, genres, period)
-    if not any(e.get("poster") for e in data["top"]):
+    if not any(e.get("poster") for e in data["top_movies"] + data["top_shows"]):
         return {"embed": card}
     from ..utils.wrapped_poster import hours_text, printable
     # A name the fonts can't draw gives way to the plain-letters Discord username
@@ -433,8 +481,11 @@ async def build_wrapped_message(stats, user, tmdb=None, genres=None, period: str
         partner = ("Co-starring", printable(data["buddy"][0], "A mystery guest"), f"{hours_text(data['buddy'][1])} hours on the same couch")
     elif data["twin"]:
         partner = ("Also seen by", printable(data["twin"][0], "A mystery guest"), f"{_count(data['twin'][1], 'title')} in common")
-    return await _with_poster(
-        card, data, genres, period,
+    tv_fan = None
+    if data["tv_twin"]:
+        tv_fan = ("Also watching", printable(data["tv_twin"][0], "A mystery guest"), f"{_count(data['tv_twin'][1], 'season')} in common")
+    return await _with_posters(
+        card, data, genres, period, name=name, tv_fan=tv_fan,
         lead=f"{name} in" if period else f"{name} is",
         title=period_label(period) if period else style,
         tagline="" if period else f"{line[0].upper()}{line[1:]}.",
@@ -449,10 +500,10 @@ async def build_server_wrapped_message(stats, server_name: str, tmdb=None, genre
     card = _wrapped_card(server_name, period)
     if data is None:
         return {"embed": card}
-    await _fill_history_posters(stats, data["user_ids"], data["top"], tmdb)
+    await _fill_history_posters(stats, data["user_ids"], data["top_movies"] + data["top_shows"], tmdb)
     card.description = (
         f"**{data['seconds'] / 3600:.1f} h** watched by {'1 person' if data['watchers'] == 1 else str(data['watchers']) + ' people'}, "
-        "everyone's time added up" + _top_lines(data["top"])
+        "everyone's time added up\n\n" + _top_lines(data)
     )
     card.add_field(name="🏆 Top watchers", value=_format_ladder(data["leaders"], lambda s: f"{s / 3600:.1f} h"))
     if data["duo"]:
@@ -468,7 +519,7 @@ async def build_server_wrapped_message(stats, server_name: str, tmdb=None, genre
             value=f"{discord.utils.escape_markdown(a)} & {discord.utils.escape_markdown(b)}\n{seconds / 3600:.1f} h together",
         )
     _add_recap_fields(card, data, genres, period)
-    if not any(e.get("poster") for e in data["top"]):
+    if not any(e.get("poster") for e in data["top_movies"] + data["top_shows"]):
         return {"embed": card}
     from ..utils.wrapped_poster import hours_text, printable
     name = printable(server_name, "The movie room")
@@ -477,15 +528,18 @@ async def build_server_wrapped_message(stats, server_name: str, tmdb=None, genre
         a, b, n = data["buddies"] or data["duo"]
         together = f"{hours_text(n)} hours together" if data["buddies"] else f"{_count(n, 'title')} in common"
         partner = ("Co-starring", printable(a, "A mystery guest"), f"and {printable(b, 'a mystery guest')}, {together}")
-    message = await _with_poster(
-        card, data, genres, period,
+    tv_fan = None
+    if data["tv_fan"]:
+        tv_fan = ("Biggest fan", printable(data["tv_fan"][0], "A mystery guest"), f"{hours_text(data['tv_fan'][1])} hours of TV")
+    message = await _with_posters(
+        card, data, genres, period, name=name, tv_fan=tv_fan,
         lead=f"{name} in" if period else "Everyone in",
         title=period_label(period) if period else name,
         tagline="", detail=f"between {'1 person' if data['watchers'] == 1 else str(data['watchers']) + ' people'}",
         partner=partner,
     )
-    if message["embed"] is not card:  # The poster has no room for the ranking
-        message["embed"].add_field(name=card.fields[0].name, value=card.fields[0].value)
+    if "embeds" in message:  # The poster has no room for the ranking
+        message["embeds"][0].add_field(name=card.fields[0].name, value=card.fields[0].value)
     return message
 
 

@@ -285,7 +285,7 @@ class StatsService:
         }
         return {key: sec for key, sec in totals.items() if sec >= RECENT_MIN_SECONDS}
 
-    def _recap(self, user_ids: list, period: str = "", top: int = 6) -> dict:
+    def _recap(self, user_ids: list, period: str = "", top: int = 5) -> dict:
         """The numbers over one or more people; a title several of them saw counts once,
         while times add up per person."""
         hours, days, watched, all_days = Counter(), Counter(), Counter(), set()
@@ -299,19 +299,27 @@ class StatsService:
             watched.update(self._watched(user_id, period))
         if period:
             # Minutes seen have no date, so count titles by their monthly hours instead
-            shows = {key.split("|")[1] for key in watched if key.startswith("tv|")}
             movies = {key for key in watched if not key.startswith("tv|")}
             finished = {
                 key for u in user_ids for key, day in self.users[u].get("finished_on", {}).items() if day.startswith(period)
             }
-            counts = {"shows": len(shows), "finished": len(finished)}
+            counts = {"finished": len(finished)}
         else:
             finished, started = (set().union(*sets) for sets in zip(*(self._titles(u) for u in user_ids)))
             episodes = {key for key in finished | started if self._key_view(key)[2]}
             movies = (finished | started) - episodes
             counts = {"episodes": len(episodes), "finished": len(finished), "unfinished": len(started - finished)}
+        def most_watched(shows: bool) -> list:
+            # Ranked apart, so a season's many hours don't push out a movie the whole room saw
+            ranked = [(key, sec) for key, sec in watched.most_common() if key.startswith("tv|") == shows]
+            return [{**self.titles["info"][key], "key": key, "seconds": sec} for key, sec in ranked[:top]]
+
+        seasons = {key: sec for key, sec in watched.items() if key.startswith("tv|")}
         return {
             **counts,
+            "shows": len({key.split("|")[1] for key in seasons}),
+            "seasons": len(seasons),
+            "tv_seconds": sum(seasons.values()),
             "seconds": sum(self._seconds(u, period) for u in user_ids),
             "movies": movies,
             "decades": Counter(int(year) // 10 * 10 for _, _, year in (k.partition("|") for k in movies) if year),
@@ -319,7 +327,8 @@ class StatsService:
             "days": days,
             "since": min(all_days, default=None),
             "streak": self._streak(days),
-            "top": [{**self.titles["info"][key], "key": key, "seconds": sec} for key, sec in watched.most_common(top)],
+            "top_movies": most_watched(shows=False),
+            "top_shows": most_watched(shows=True),
         }
 
     @staticmethod
@@ -331,6 +340,10 @@ class StatsService:
             run = run + 1 if previous == day - 1 else 1
             best, previous = max(best, run), day
         return best
+
+    def _tv(self, user_id: str, period: str = "") -> dict:
+        """The TV part of _watched(): {season key: seconds}."""
+        return {key: sec for key, sec in self._watched(user_id, period).items() if key.startswith("tv|")}
 
     def _shared(self, a: str, b: str, period: str = "") -> int:
         """How many titles both people have seen."""
@@ -357,8 +370,12 @@ class StatsService:
         together = {u: self._together(user_id, u, period) for u in shared}
         twin = max(shared, key=shared.get, default=None)
         buddy = max(together, key=together.get, default=None)
+        mine = self._tv(user_id, period).keys()
+        seasons = {u: len(mine & self._tv(u, period).keys()) for u in shared}
+        tv_twin = max(seasons, key=seasons.get, default=None)
         return {
             **self._recap([user_id], period),
+            "tv_twin": (self.users[tv_twin]["name"], seasons[tv_twin]) if tv_twin and seasons[tv_twin] else None,
             "rank": ranked.index(user_id) + 1,
             "watchers": len(ranked),
             "twin": (self.users[twin]["name"], shared[twin]) if twin and shared[twin] else None,
@@ -375,8 +392,11 @@ class StatsService:
         together = {pair: self._together(*pair, period) for pair in shared}
         duo = max(shared, key=shared.get, default=None)
         buddies = max(together, key=together.get, default=None)
+        tv = {u: sum(self._tv(u, period).values()) for u in ranked}
+        tv_fan = max(tv, key=tv.get)
         return {
             **self._recap(ranked, period),
+            "tv_fan": (self.users[tv_fan]["name"], tv[tv_fan]) if tv[tv_fan] else None,
             "user_ids": ranked,
             "watchers": len(ranked),
             "leaders": [(self.users[u]["name"], self._seconds(u, period)) for u in ranked[:3]],

@@ -1,5 +1,6 @@
 """The /wrapped recap drawn as a movie poster: the watching style (or the month or year) is the
-film's title, the top titles' posters are its artwork, and the numbers are its credits."""
+film's title, the top titles' posters are its artwork, and the numbers are its credits. TV
+shows get a poster of their own, "On TV"."""
 import io
 import logging
 import re
@@ -18,10 +19,12 @@ logger = logging.getLogger(__name__)
 FONTS = Path(__file__).resolve().parent.parent / "assets" / "fonts"
 W, H, MARGIN, GAP = 1080, 1600, 56, 6  # 27:40, a cinema one-sheet
 TOP_TITLES = 5
-MIN_STRIP = 150  # Narrower than this, a strip's label doesn't fit
+TITLE_WIDTH = 100  # The title font's normal letter width, on its 50-150 axis
+MIN_STRIP = 172  # Narrower than this, a strip's label doesn't fit
 BLACK, WHITE = (20, 16, 24), (255, 255, 255)
 DEFAULT_INKS = ((184, 164, 255), BLACK)
-INKS = {  # watching style: (background, text)
+INKS = {  # title: (background, text)
+    "On TV": ((44, 26, 84), WHITE),
     "The Newcomer": ((150, 222, 190), BLACK),
     "The Binge-Watcher": ((38, 70, 230), WHITE),
     "The Finisher": ((255, 184, 0), BLACK),
@@ -59,49 +62,84 @@ def _has_glyph(char: str) -> bool:
 def printable(text: str, fallback: str) -> str:
     """`text` without what the fonts can't draw (emoji, most non-Latin scripts), or `fallback`
     when no letters or digits are left. Styled letters such as "𝓐𝓷𝓷" become plain ones."""
+    def ok(c):
+        return c.isspace() or (c.isprintable() and _has_glyph(c))
+    text = unicodedata.normalize("NFC", text or "")
     with _lock:
-        kept = "".join(
-            c if c.isspace() or (c.isprintable() and _has_glyph(c)) else " "
-            for c in unicodedata.normalize("NFKC", text or "")
-        )
-    kept = " ".join(kept.split())
+        drawn = ["".join(p if ok(p) else " " for p in ([c] if ok(c) else unicodedata.normalize("NFKC", c))) for c in text]
+    words = "".join(drawn).split()
+    if any(d.isspace() and not c.isspace() for c, d in zip(text, drawn)):
+        # Something was dropped, so loose marks at the ends are what's left of a decoration
+        while words and not any(c.isalnum() for c in words[-1]):
+            words.pop()
+        while words and not any(c.isalnum() for c in words[0]):
+            words.pop(0)
+    kept = " ".join(words)
     return kept if any(c.isalnum() for c in kept) else fallback
+
+
+def _spaced(text: str) -> str:
+    """Archivo's word gaps close up at narrow widths; a hair space after each opens them."""
+    return text.replace(" ", " \u200a")
 
 
 def _wrap(draw, text: str, font, room: float, most: int) -> list:
     """`text` in up to `most` lines, ending in … when it doesn't fit."""
+    def length(line):
+        return draw.textlength(_spaced(line), font)
     lines = [""]
     for word in text.split():
         trial = f"{lines[-1]} {word}".strip()
-        if draw.textlength(trial, font) <= room or not lines[-1]:
+        if length(trial) <= room or not lines[-1]:
             lines[-1] = trial
         else:
             lines.append(word)
     cut = len(lines) > most
     lines = lines[:most]
     for i, line in enumerate(lines):
-        if draw.textlength(line, font) > room or (cut and i == most - 1):
-            while line and draw.textlength(line + "…", font) > room:
+        if length(line) > room or (cut and i == most - 1):
+            while line and length(line + "…") > room:
                 line = line[:-1]
             lines[i] = line.rstrip() + "…"
-    return lines
+    return [_spaced(line) for line in lines]
 
 
 def _title_rows(title: str) -> list:
-    """One line for a short title, else two of the most even length."""
+    """One line for a short title, else two of about even length, the longer first."""
     breaks = [m.end() for m in re.finditer(r"[ -]", title)]
     if len(title) <= 13 or not breaks:
         return [title]
-    at = min(breaks, key=lambda i: max(len(title[:i].rstrip()), len(title[i:])))
+    def longest(i):
+        return max(len(title[:i].rstrip()), len(title[i:]))
+    even = min(map(longest, breaks))
+    at = max(i for i in breaks if longest(i) <= even + 1)
     return [title[:at].rstrip(), title[at:]]
 
 
-def _fill_line(draw, text: str, size: int):
-    """The title font, stretched or squeezed so `text` spans the poster."""
-    room = W - 2 * MARGIN
-    size = next((s for s in range(size, 40, -5) if draw.textlength(text, _title(s, 50)) <= room), 40)
-    width = max((w for w in range(50, 151, 4) if draw.textlength(text, _title(size, w)) <= room), default=50)
-    return _title(size, width)
+def _tracking(width: int) -> float:
+    """How much closer to set the title's letters, as a share of the font size. Condensed ones
+    already sit close, so only the normal width is tightened."""
+    return 0.022 if width == TITLE_WIDTH else 0
+
+
+def _tracked(draw, x, y, text: str, ink, font, tracking: float) -> None:
+    for i, char in enumerate(text):
+        at = font.getlength(text[:i + 1]) - font.getlength(char) - i * font.size * tracking
+        draw.text((x + at, y), char, ink, font, anchor="ls")
+
+
+def _title_font(draw, rows: list) -> tuple:
+    """(font, tracking): one font for the whole title, as large as fits its longest line. Every
+    poster gets the same letter shapes; only a name too long for them is condensed."""
+    def fits(size, width):
+        tight = size * _tracking(width)
+        return all(draw.textlength(row, _title(size, width)) - (len(row) - 1) * tight <= W - 2 * MARGIN for row in rows)
+    most = 260 if len(rows) == 1 else 200
+    for width in (TITLE_WIDTH, 75, 50):
+        size = next((s for s in range(most, 135, -5) if fits(s, width)), None)
+        if size:
+            return _title(size, width), _tracking(width)
+    return _title(next((s for s in range(135, 40, -5) if fits(s, 50)), 40), 50), 0
 
 
 def strip_widths(seconds: list) -> list:
@@ -136,15 +174,17 @@ def _download(url: str | None):
 
 
 def hours_text(seconds: int) -> str:
-    return f"{seconds / 3600:,.0f}" if seconds >= 36000 else f"{seconds / 3600:.1f}"
+    # From 9.95, which would round to "10.0" beside another title's "10"
+    return f"{seconds / 3600:,.0f}" if seconds >= 35820 else f"{seconds / 3600:.1f}"
 
 
 def render(lead: str, title: str, tagline: str, credits: list, extras: list, footer: str,
-           top: list, hours: dict | None = None) -> bytes:
+           heading: str, top: list, hours: dict | None = None) -> bytes:
     """PNG poster reading "`lead` `title`", e.g. "Ann is" "The Finisher".
 
     credits: up to three (label, value, detail); a detail of None draws `hours` ({hour: seconds}).
-    extras: short sentences, as many as fit on one line. top: (name, seconds, poster URL or None).
+    extras: short sentences, as many as fit on one line. top: (name, seconds, poster URL or None),
+    under `heading`.
     Raises ValueError when no poster could be loaded, since they are the artwork.
     """
     started = time.perf_counter()
@@ -154,14 +194,14 @@ def render(lead: str, title: str, tagline: str, credits: list, extras: list, foo
     if not any(posters):
         raise ValueError("no posters to draw")
     with _lock:
-        image = _draw(lead, title, tagline, credits, extras, footer, top, posters, hours or {})
+        image = _draw(lead, title, tagline, credits, extras, footer, heading, top, posters, hours or {})
     out = io.BytesIO()
     image.save(out, "PNG")
     logger.info(f"Wrapped poster rendered in {(time.perf_counter() - started) * 1000:.0f} ms ({out.tell() // 1024} KB)")
     return out.getvalue()
 
 
-def _draw(lead, title, tagline, credits, extras, footer, top, posters, hours) -> Image.Image:
+def _draw(lead, title, tagline, credits, extras, footer, heading, top, posters, hours) -> Image.Image:
     ground, ink = INKS.get(title, DEFAULT_INKS)
     soft = tuple((2 * g + i) // 3 for g, i in zip(ground, ink))
     image = Image.new("RGB", (W, H), ground)
@@ -170,21 +210,21 @@ def _draw(lead, title, tagline, credits, extras, footer, top, posters, hours) ->
 
     # Built up from the bottom, so the artwork gets all the height that's left
     y = H - MARGIN
-    draw.text((MARGIN, y), footer, ink, _text(28, 600), anchor="ls")
+    draw.text((MARGIN, y), _spaced(footer), ink, _text(32, 600), anchor="ls")
     line = ""
     for extra in extras:
-        if draw.textlength(f"{line} {extra}", _text(32, 600)) <= room:
+        if draw.textlength(_spaced(f"{line} {extra}"), _text(32, 600)) <= room:
             line = f"{line} {extra}".strip()
-    y -= 62
-    draw.text((MARGIN, y), line, ink, _text(32, 600), anchor="ls")
+    y -= 56
+    draw.text((MARGIN, y), _spaced(line), ink, _text(32, 600), anchor="ls")
 
     y -= 244
     column = room / 3
     for i, (label, value, detail) in enumerate(credits):
         x, wide = MARGIN + i * column, column - 30
-        draw.text((x, y), label, ink, _text(28), anchor="lt")
-        value_font = _text(46, 800, 75)
-        draw.text((x, y + 42), _wrap(draw, value, value_font, wide, 1)[0], ink, value_font, anchor="lt")
+        draw.text((x, y + 22), _spaced(label), ink, _text(32), anchor="ls")
+        value_font = _text(44, 800, 75)
+        draw.text((x, y + 76), _wrap(draw, value, value_font, wide, 1)[0], ink, value_font, anchor="ls")
         if detail is None:
             most, step = max(hours.values()), wide / 24
             peak = max(hours, key=hours.get)
@@ -194,37 +234,41 @@ def _draw(lead, title, tagline, credits, extras, footer, top, posters, hours) ->
                 draw.rectangle((left, y + 172 - bar, left + step - 4, y + 172), ink if hour == peak else soft)
         else:
             for n, text in enumerate(_wrap(draw, detail, _text(32), wide, 2)):
-                draw.text((x, y + 104 + n * 38), text, ink, _text(32), anchor="lt")
+                draw.text((x, y + 126 + n * 38), text, ink, _text(32), anchor="ls")
 
     y -= 46
     if tagline:
-        draw.text((MARGIN, y), tagline, ink, _text(40, 600), anchor="ls")
+        draw.text((MARGIN, y), _spaced(tagline), ink, _text(44, 600, 80), anchor="ls")
         y -= 62
     rows = _title_rows(title)
-    fonts = [_fill_line(draw, row, 250 if len(rows) == 1 else 190) for row in rows]
-    for n, (row, font) in reversed(list(enumerate(zip(rows, fonts)))):
+    font, tracking = _title_font(draw, rows)
+    y -= max(0, draw.textbbox((0, 0), rows[-1], font, anchor="ls")[3] - 8)  # keep a descender off the line underneath
+    top_edge = None
+    for row in reversed(rows):
         left, above, _, below = draw.textbbox((0, 0), row, font, anchor="ls")
-        y -= max(0, below - 8)  # keep a descender off the line underneath
-        draw.text((MARGIN - left, y), row, ink, font, anchor="ls")
-        y += above - 24
+        if top_edge is not None:  # the line above, with its descenders clear of this one
+            y = min(y - round(font.size * 0.88), top_edge - below - 8)
+        _tracked(draw, MARGIN - left, y, row, ink, font, tracking)
+        top_edge = y + above
+    y = top_edge - 24
     lead_font = _text(52, 700)
     draw.text((MARGIN, y - 6), _wrap(draw, lead, lead_font, room, 1)[0], ink, lead_font, anchor="ls")
     y -= 92
 
     # Artwork: strips as wide as their share of the hours, each labelled underneath
-    widths, name_font = strip_widths([seconds for _, seconds, _ in top]), _text(26, 600, 72)
-    x, labels = 0, []
-    for i, ((name, _, _), width) in enumerate(zip(top, widths)):
-        left = MARGIN if i == 0 else x + 4
-        labels.append((x, left, _wrap(draw, name, name_font, x + width - left - 12, 3)))
+    name_font, x, strips = _text(32, 600, 68), 0, []
+    for (name, seconds, _), width in zip(top, strip_widths([seconds for _, seconds, _ in top])):
+        left = max(MARGIN, x + 4)
+        strips.append((x, width, left, seconds, _wrap(draw, name, name_font, x + width - left - 12, 3)))
         x += width + GAP
-    bottom = y - 68 - 29 * max(len(lines) for _, _, lines in labels)
-    for (_, seconds, _), width, poster, (x, left, lines) in zip(top, widths, posters, labels):
+    bottom = y - 124 - 35 * max(len(lines) for *_, lines in strips)
+    draw.text((MARGIN, bottom + 42), _spaced(heading), ink, _text(32, 600), anchor="ls")
+    for (x, width, left, seconds, lines), poster in zip(strips, posters):
         if poster:
             image.paste(ImageOps.fit(poster, (width, bottom), Image.Resampling.LANCZOS, centering=(0.5, 0.35)), (x, 0))
         else:
             draw.rectangle((x, 0, x + width - 1, bottom - 1), soft)
-        draw.text((left, bottom + 18), f"{hours_text(seconds)} h", ink, _text(34, 800), anchor="lt")
+        draw.text((left, bottom + 92), _spaced(f"{hours_text(seconds)} h"), ink, _text(44, 800, 75), anchor="ls")
         for n, text in enumerate(lines):
-            draw.text((left, bottom + 58 + n * 29), text, ink, name_font, anchor="lt")
+            draw.text((left, bottom + 134 + n * 35), text, ink, name_font, anchor="ls")
     return image
