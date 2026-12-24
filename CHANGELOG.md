@@ -1,3 +1,8 @@
+## 1.39.0 - 2026-12-24
+
+### Changed
+- **Wrapped is a movie poster**: `/wrapped`, `/server-wrapped` and the year-end post now send a designed image. Your watching style is the title ("Ann is The Finisher"), the artwork is strips of your top 5 posters sized by hours, each style has its own color, and the numbers read like film credits. Links to the titles are underneath. If the image can't be made, the previous card is sent.
+
 ## 1.38.1 - 2026-12-24
 
 ### Changed

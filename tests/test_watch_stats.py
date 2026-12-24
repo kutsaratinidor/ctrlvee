@@ -23,7 +23,7 @@ from PIL import Image  # noqa: E402
 from src.cogs import stats as stats_cog  # noqa: E402
 from src.cogs.stats import StatsCommands, build_stats_embed, stats_title_key, tmdb_card, view_info  # noqa: E402
 from src.config import Config  # noqa: E402
-from src.utils import poster_grid  # noqa: E402
+from src.utils import poster_grid, wrapped_poster  # noqa: E402
 from src.services.genre_service import GenreService  # noqa: E402
 from src.services.stats_service import HISTORY_KEEP, RECENT_KEEP, StatsService  # noqa: E402
 from src.services.tmdb_service import TMDBService  # noqa: E402
@@ -677,6 +677,42 @@ def check_history():
         assert embed.title.endswith("· 2027") and embed.footer.text == "2027"
         embed = asyncio.run(stats_cog.build_wrapped_message(stats, ann, period="2025-02"))["embed"]
         assert embed.description == "Nothing recorded for February 2025."
+
+        # With posters both recaps are an image, with links under it instead of the fields
+        stats.set_history_poster(1, "heat|1995", {"title": "Heat", "url": "https://t/heat", "poster": "https://image.tmdb.org/t/p/w500/heat.jpg"})
+        real_render, calls = wrapped_poster.render, []
+        def render(*args):
+            calls.append(args)
+            return real_render(*args)
+        star = types.SimpleNamespace(id=1, display_name="日本 🎬", name="ann.b")
+        with mock.patch.object(wrapped_poster.requests, "get", _Downloads()), mock.patch.object(wrapped_poster, "render", render):
+            message = asyncio.run(stats_cog.build_wrapped_message(stats, star, period="2026-12"))
+            assert Image.open(message["file"].fp).size == (1080, 1600)
+            assert calls[-1][:3] == ("ann.b in", "December 2026", "")
+            assert ("Co-starring", "Bob", "1.0 hours on the same couch") in calls[-1][3]
+            assert message["embed"].description.startswith("**1.** [Heat](https://t/heat)") and not message["embed"].fields
+            assert "· S02" in message["embed"].description and "December 2026" in message["file"].description
+            asyncio.run(stats_cog.build_wrapped_message(stats, star))
+            assert calls[-1][:2] == ("ann.b is", stats_cog._persona(stats.wrapped(1))[1])
+            message = asyncio.run(stats_cog.build_server_wrapped_message(stats, "Club 🍿"))
+            assert calls[-1][:2] == ("Everyone in", "Club") and [f.name for f in message["embed"].fields] == ["🏆 Top watchers"]
+        # No poster loads, or drawing breaks: the regular card
+        for broken in (mock.patch.object(wrapped_poster, "_download", return_value=None),
+                       mock.patch.object(wrapped_poster, "render", side_effect=RuntimeError("boom"))):
+            with broken, mock.patch.object(wrapped_poster.requests, "get", _Downloads()):
+                message = asyncio.run(stats_cog.build_wrapped_message(stats, ann))
+            assert "Most watched" in message["embed"].description and message["embed"].fields
+
+        # Strips fill the poster and follow the hours, but stay wide enough to label
+        for seconds in ([5], [9, 1], [100, 1, 1, 1, 1], [40, 30, 20, 9, 3], [1] * 5):
+            widths = wrapped_poster.strip_widths(seconds)
+            assert sum(widths) == 1080 - 6 * (len(seconds) - 1) and min(widths) >= 150, widths
+            assert widths == sorted(widths, reverse=True) or len(set(seconds)) == 1
+        for text, expected in (("Zoë 🎬 Bell", "Zoë Bell"), ("𝓐𝓷𝓷", "Ann"), ("日本", "x"), ("🎬!", "x"), ("", "x"), (None, "x")):
+            assert wrapped_poster.printable(text, "x") == expected, text
+        # Every style has its color, so renaming one can't silently lose it
+        source = open(stats_cog.__file__, encoding="utf-8").read()
+        assert all(f'"{style}"' in source for style in wrapped_poster.INKS) and len(wrapped_poster.INKS) == 6
 
         clock = mock.Mock(wraps=datetime)
         clock.now.side_effect = lambda tz: datetime(2027, 1, 31, 12, tzinfo=tz)
