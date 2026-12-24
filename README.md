@@ -470,8 +470,8 @@ Scheduling commands need an allowed role, but you don't need to be in the voice 
 - `!stats` (alias: `leaderboard`), or `/stats` — open to everyone
 - `!history [@user]`, or `/history [user]` — open to everyone; defaults to you
 - `!watched [@user]`, or `/watched [user]` — open to everyone; defaults to you
-- `!wrapped [@user]`, or `/wrapped [user]` — open to everyone; defaults to you
-- `!server_wrapped` (alias: `serverwrapped`), or `/server-wrapped` — open to everyone
+- `!wrapped [@user] [period]`, or `/wrapped [user] [period]` — open to everyone; defaults to you, all time
+- `!server_wrapped [period]` (alias: `serverwrapped`), or `/server-wrapped [period]` — open to everyone
 
 `/system status` and `!sysstatus` show whether the bot is healthy: version and uptime, Discord latency, whether VLC answers and what it's doing, the voice connection, and whether the watch-folder scanner is running. The card is green when all of those are fine and orange otherwise. Below that are a few host numbers from `psutil`: CPU use (measured over one second), load average, memory in use, free disk where the bot keeps its files, host uptime and the bot's own memory. They work on Linux, macOS and Windows. Windows has no load average: it's estimated, starts at 0 and builds up after the bot starts, and is left out if Windows performance counters are disabled. The slash reply is visible only to you, and the card never shows hostnames, paths or keys.
 
@@ -498,6 +498,8 @@ Below the ladders, a Recently Watched card lists the last titles people actually
 Both recaps also show peak hour, biggest day and longest streak (consecutive days with 5 minutes or more), all in Philippines time, so watching past midnight counts toward two days. These are recorded from 1.36.0 on, as `hours` and `days` in `watch_stats.json`; the card's footer says since when.
 
 A couch buddy is the person someone has spent the most time in the room with while something played (5 minutes or more), unlike a watch twin, who may have seen the same titles on other days. The server recap names the pair with the most time together. This is recorded from 1.37.0 on.
+
+Both recaps take a period: `this month`, `last month`, `this year`, `last year`, a year (`2026`) or a month (`2026-12`), in Philippines time; without one they cover all time. A period's card counts shows instead of episodes and leaves out the watching style, since episodes and unfinished titles aren't dated. Periods only cover what was recorded with a date: watch time and days from 1.36.0, hours per title from 1.37.0, and finished titles, peak hour and time together from 1.38.0. If recording began during the period, the footer says when.
 
 The first start with history rebuilds it from what's already stored: the Recently Watched list (with dates and time), then each person's finished and part-watched titles from `watch_stats.json` that the list no longer holds. Those have no date, and finished ones show no hours, since their minutes aren't kept once finished. To rebuild again, stop the bot and delete `watch_stats_history.json`.
 

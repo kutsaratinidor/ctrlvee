@@ -626,6 +626,62 @@ def check_history():
         first = stats.wrapped(3)["top"][0]
         assert (first["key"], first["seconds"], first["title"], first["poster"]) == ("old|2001", 8000, "Old", "p")
 
+        # Periods: only what's dated inside them; undated time (above) is all-time only
+        stats = StatsService(os.path.join(tmp, "period.json"), excluded=[9])
+        jan, dec = datetime(2027, 1, 5, 20), datetime(2026, 12, 31, 21)
+        room = {1: "Ann", 2: "Bob", 9: "Streamer"}
+        for viewers, view, when in (
+            (room, ("heat|1995", "Heat (1995)", None), dec), ({1: "Ann"}, ("tv|the office|2", "The Office", "S02E03"), dec),
+            ({2: "Bob"}, ("alien|1979", "Alien (1979)", None), jan), ({2: "Bob"}, ("alien|1979", "Alien (1979)", None), jan),
+            ({1: "Ann"}, ("heat|1995", "Heat (1995)", None), jan),
+        ):
+            ladder_key = "the office s02e03|" if view[0].startswith("tv|") else view[0]
+            stats.record(viewers, ladder_key, 0, 60, 3600, when)  # a 1-minute title finishes at once
+            stats.record_view(*view, viewers, 3600, when)
+        stats.users["1"].setdefault("hours", {})["3"] = 99999  # 1.36 and 1.37.0 slots, without a month
+        stats.users["1"]["with"]["2"] = 60
+        stats.users["1"]["seconds"] += 500000
+        stats.save()
+        stats = StatsService(stats.path, excluded=[9])
+        december = stats.wrapped(1, "2026-12")
+        assert december == stats.wrapped(1, "2026")
+        assert (december["seconds"], december["rank"], december["watchers"]) == (7200, 1, 2)
+        assert (december["movies"], december["shows"], december["finished"]) == ({"heat|1995"}, 1, 2)
+        assert december["hours"] == {21: 7200} and december["decades"] == {1990: 1}
+        assert december["twin"] == ("Bob", 1) and december["buddy"] == ("Bob", 3600)
+        january = stats.wrapped(1, "2027-01")
+        assert (january["seconds"], january["rank"], january["finished"]) == (3600, 2, 0)  # Heat was finished in December
+        assert january["twin"] is None and january["buddy"] is None
+        assert stats.wrapped(1, "2025") is None and stats.wrapped(9, "2026") is None
+        assert stats.wrapped(1)["buddy"] == ("Bob", 3660) and stats.wrapped(1)["hours"][3] == 99999
+        server = stats.server_wrapped("2027")
+        assert server["leaders"] == [("Bob", 7200), ("Ann", 3600)] and server["seconds"] == 10800
+        assert [t["key"] for t in server["top"]] == ["alien|1979", "heat|1995"]
+
+        embed = asyncio.run(stats_cog.build_wrapped_message(stats, ann, period="2026-12"))["embed"]
+        fields = {f.name: f.value for f in embed.fields}
+        assert embed.title == "🎁 Ann's CtrlVee Wrapped · December 2026"
+        assert fields["🎬 Titles"] == "1 movie, 1 show\n2 finished"
+        assert embed.footer.text == "December 2026 · recorded since Dec 31, 2026"
+        embed = asyncio.run(stats_cog.build_server_wrapped_message(stats, "Club", period="2027"))["embed"]
+        assert embed.title.endswith("· 2027") and embed.footer.text == "2027"
+        embed = asyncio.run(stats_cog.build_wrapped_message(stats, ann, period="2025-02"))["embed"]
+        assert embed.description == "Nothing recorded for February 2025."
+
+        clock = mock.Mock(wraps=datetime)
+        clock.now.side_effect = lambda tz: datetime(2027, 1, 31, 12, tzinfo=tz)
+        with mock.patch.object(stats_cog, "datetime", clock):
+            for text, period in ((None, ""), ("All time", ""), ("This month", "2027-01"), ("last  month", "2026-12"),
+                                 ("this year", "2027"), ("Last year", "2026"), ("2026", "2026"), ("2026-3", "2026-03")):
+                assert stats_cog.parse_period(text) == period, text
+            assert all(stats_cog.parse_period(c) is not None for c in stats_cog.PERIOD_CHOICES)
+            for text in ("bob", "2026-13", "20", "2026-12-24", "abcd"):
+                try:
+                    stats_cog.parse_period(text)
+                except ValueError:
+                    continue
+                raise AssertionError(text)
+
         eve = types.SimpleNamespace(id=5, display_name="Eve")
         assert asyncio.run(stats_cog.build_wrapped_message(stats, eve))["embed"].description == "Nothing watched yet."
 

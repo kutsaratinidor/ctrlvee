@@ -3,7 +3,8 @@ import io
 import logging
 import time
 from collections import Counter
-from datetime import date, datetime, time as dtime
+from datetime import date, datetime, timedelta, time as dtime
+from typing import Optional
 from urllib.parse import unquote
 
 import discord
@@ -269,6 +270,42 @@ def _persona(data: dict) -> str:
     return "🍿 **The Regular**: always up for a movie"
 
 
+PERIOD_CHOICES = ("This month", "Last month", "This year", "Last year", "All time")
+PERIOD_ERROR = "I don't know that period. Use `this month`, `last month`, `this year`, `last year`, `all time`, a year like `2026` or a month like `2026-12`."
+
+
+def parse_period(text: str | None) -> str:
+    """"" (all time), "YYYY" or "YYYY-MM" from what someone typed, in Philippines time.
+    Raises ValueError when it's none of those."""
+    text = " ".join((text or "").lower().split())
+    today = datetime.now(PH_TZ).date()
+    named = {
+        "": "", "all": "", "all time": "",
+        "month": f"{today:%Y-%m}", "this month": f"{today:%Y-%m}",
+        "last month": f"{today.replace(day=1) - timedelta(days=1):%Y-%m}",
+        "year": f"{today.year}", "this year": f"{today.year}", "last year": f"{today.year - 1}",
+    }
+    if text in named:
+        return named[text]
+    if len(text) == 4:
+        return f"{datetime.strptime(text, '%Y'):%Y}"
+    return f"{datetime.strptime(text, '%Y-%m'):%Y-%m}"
+
+
+def period_label(period: str) -> str:
+    return f"{datetime.strptime(period, '%Y-%m'):%B %Y}" if len(period) == 7 else period
+
+
+def _wrapped_card(name: str, period: str) -> discord.Embed:
+    """The recap card, saying nothing was watched until it's filled in."""
+    label = period_label(period)
+    return discord.Embed(
+        title=f"🎁 {discord.utils.escape_markdown(name)}'s CtrlVee Wrapped" + (f" · {label}" if label else ""),
+        description=f"Nothing recorded for {label}." if label else "Nothing watched yet.",
+        color=discord.Color.fuchsia(),
+    )
+
+
 def _top_lines(top: list) -> str:
     # A show's line is a whole season, so label it S02 rather than its latest episode
     return "\n\n**Most watched**\n" + "\n".join(
@@ -281,44 +318,48 @@ def _hour_label(hour: int) -> str:
     return f"{hour % 12 or 12} {'AM' if hour % 24 < 12 else 'PM'}"
 
 
-def _add_recap_fields(card: discord.Embed, data: dict, genres) -> None:
+def _add_recap_fields(card: discord.Embed, data: dict, genres, period: str) -> None:
     """The fields the personal and server recaps share."""
-    card.add_field(
-        name="🎬 Titles",
-        value=f"{_count(len(data['movies']), 'movie')}, {_count(data['episodes'], 'episode')}\n"
-              f"{data['finished']} finished, {data['unfinished']} not yet",
-    )
+    movies = _count(len(data["movies"]), "movie")
+    if period:
+        titles = f"{movies}, {_count(data['shows'], 'show')}\n{data['finished']} finished"
+    else:
+        titles = f"{movies}, {_count(data['episodes'], 'episode')}\n{data['finished']} finished, {data['unfinished']} not yet"
+    card.add_field(name="🎬 Titles", value=titles)
     tally = Counter(g for key in data["movies"] for g in genres.genres_for_key(key)) if genres else None
     if tally:
         card.add_field(name="🎭 Top genres", value="\n".join(f"{g} ({n})" for g, n in tally.most_common(3)))
     if data["decades"]:
         decade, n = data["decades"].most_common(1)[0]
         card.add_field(name="📅 Favorite decade", value=f"{decade}s ({_count(n, 'title')})")
-    footer = "All-time, since tracking began"
-    if data["days"]:
+    if data["hours"]:
         hour = data["hours"].most_common(1)[0][0]
-        day, seconds = data["days"].most_common(1)[0]
         card.add_field(name="🌙 Peak hour", value=f"{_hour_label(hour)} to {_hour_label(hour + 1)} (PH time)")
+    if data["days"]:
+        day, seconds = data["days"].most_common(1)[0]
         card.add_field(name="🔥 Biggest day", value=f"{date.fromisoformat(day):%a, %b %d, %Y}\n{seconds / 3600:.1f} h")
         if data["streak"] > 1:
             card.add_field(name="📆 Longest streak", value=f"{data['streak']} days in a row")
-        # Recorded later than the rest, so say from when
-        footer += f" · hours and days since {date.fromisoformat(min(data['days'])):%b %d, %Y}"
+    # Hours and days were recorded later than the rest, so say from when
+    since = f"{date.fromisoformat(data['since']):%b %d, %Y}" if data["since"] else None
+    footer = period_label(period) if period else "All-time, since tracking began"
+    if period and since and data["since"][:len(period)] == period:
+        footer += f" · recorded since {since}"
+    elif not period and since:
+        footer += f" · hours and days since {since}"
     card.set_footer(text=footer)
 
 
-async def build_wrapped_message(stats, user, tmdb=None, genres=None) -> dict:
-    """Keyword arguments for send(): `user`'s all-time recap over posters of their top titles."""
-    data = stats.wrapped(user.id)
-    card = discord.Embed(
-        title=f"🎁 {discord.utils.escape_markdown(_display_name(user))}'s CtrlVee Wrapped",
-        color=discord.Color.fuchsia(),
-    )
+async def build_wrapped_message(stats, user, tmdb=None, genres=None, period: str = "") -> dict:
+    """Keyword arguments for send(): `user`'s recap over posters of their top titles, all-time
+    or for a period from parse_period()."""
+    data = stats.wrapped(user.id, period)
+    card = _wrapped_card(_display_name(user), period)
     if data is None:
-        card.description = "Nothing watched yet."
         return {"embed": card}
     await _fill_history_posters(stats, [user.id], data["top"], tmdb)
-    card.description = _persona(data) + _top_lines(data["top"])
+    # The watching style needs unfinished titles, which have no dates
+    card.description = ("" if period else _persona(data)) + _top_lines(data["top"])
     card.add_field(name="⏱️ Watch time", value=f"{data['seconds'] / 3600:.1f} h\n#{data['rank']} of {data['watchers']} in the room")
     if data["twin"]:
         name, n = data["twin"]
@@ -326,25 +367,23 @@ async def build_wrapped_message(stats, user, tmdb=None, genres=None) -> dict:
     if data["buddy"]:
         name, seconds = data["buddy"]
         card.add_field(name="🛋️ Couch buddy", value=f"{discord.utils.escape_markdown(name)}\n{seconds / 3600:.1f} h together")
-    _add_recap_fields(card, data, genres)
+    _add_recap_fields(card, data, genres, period)
     return await _with_grid(card, data["top"], WRAPPED_FILENAME)
 
 
-async def build_server_wrapped_message(stats, server_name: str, tmdb=None, genres=None) -> dict:
-    """Keyword arguments for send(): everyone's all-time recap together, over posters of the top titles."""
-    data = stats.server_wrapped()
-    card = discord.Embed(
-        title=f"🎁 {discord.utils.escape_markdown(server_name)}'s CtrlVee Wrapped", color=discord.Color.fuchsia(),
-    )
+async def build_server_wrapped_message(stats, server_name: str, tmdb=None, genres=None, period: str = "") -> dict:
+    """Keyword arguments for send(): everyone's recap together, over posters of the top titles,
+    all-time or for a period from parse_period()."""
+    data = stats.server_wrapped(period)
+    card = _wrapped_card(server_name, period)
     if data is None:
-        card.description = "Nothing watched yet."
         return {"embed": card}
     await _fill_history_posters(stats, data["user_ids"], data["top"], tmdb)
     card.description = (
         f"**{data['seconds'] / 3600:.1f} h** watched by {'1 person' if data['watchers'] == 1 else str(data['watchers']) + ' people'}, "
         "everyone's time added up" + _top_lines(data["top"])
     )
-    card.add_field(name="🏆 Top watchers", value=_format_ladder(stats.ladders(3)[0], lambda s: f"{s / 3600:.1f} h"))
+    card.add_field(name="🏆 Top watchers", value=_format_ladder(data["leaders"], lambda s: f"{s / 3600:.1f} h"))
     if data["duo"]:
         a, b, n = data["duo"]
         card.add_field(
@@ -357,7 +396,7 @@ async def build_server_wrapped_message(stats, server_name: str, tmdb=None, genre
             name="🛋️ Couch buddies",
             value=f"{discord.utils.escape_markdown(a)} & {discord.utils.escape_markdown(b)}\n{seconds / 3600:.1f} h together",
         )
-    _add_recap_fields(card, data, genres)
+    _add_recap_fields(card, data, genres, period)
     return await _with_grid(card, data["top"], WRAPPED_FILENAME)
 
 
@@ -540,16 +579,27 @@ class StatsCommands(commands.Cog):
 
     @commands.command(name="wrapped")
     @commands.guild_only()
-    async def wrapped_cmd(self, ctx: commands.Context, member: discord.Member = None):
-        """Show someone's all-time watch recap (default: you)."""
+    async def wrapped_cmd(self, ctx: commands.Context, member: Optional[discord.Member] = None, *, period: str = ""):
+        """Show someone's watch recap (default: you, all time)."""
+        try:
+            period = parse_period(period)
+        except ValueError:
+            # Also where a misspelled member name ends up
+            await ctx.send(f"{PERIOD_ERROR} To pick a person, @mention them first.")
+            return
         async with ctx.typing():
-            message = await build_wrapped_message(self.stats, member or ctx.author, self.tmdb, self.genres)
+            message = await build_wrapped_message(self.stats, member or ctx.author, self.tmdb, self.genres, period)
         await ctx.send(**message)
 
     @commands.command(name="server_wrapped", aliases=["serverwrapped"])
     @commands.guild_only()
-    async def server_wrapped_cmd(self, ctx: commands.Context):
-        """Show the whole server's all-time watch recap."""
+    async def server_wrapped_cmd(self, ctx: commands.Context, *, period: str = ""):
+        """Show the whole server's watch recap (default: all time)."""
+        try:
+            period = parse_period(period)
+        except ValueError:
+            await ctx.send(PERIOD_ERROR)
+            return
         async with ctx.typing():
-            message = await build_server_wrapped_message(self.stats, ctx.guild.name, self.tmdb, self.genres)
+            message = await build_server_wrapped_message(self.stats, ctx.guild.name, self.tmdb, self.genres, period)
         await ctx.send(**message)

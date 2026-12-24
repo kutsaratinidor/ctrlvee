@@ -1,3 +1,8 @@
+## 1.38.0 - 2026-12-24
+
+### Added
+- **Monthly and yearly recaps**: `/wrapped` and `/server-wrapped` take a `period`: this or last month, this or last year, a year like `2026` or a month like `2026-12` (also `!wrapped @user last month`). Watch time, rank, top titles, genres, watch twin and couch buddy are all for that period. Finish dates, and peak hour and time together by month, are recorded from this version on, so periods before it are missing those.
+
 ## 1.37.0 - 2026-12-24
 
 ### Added

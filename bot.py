@@ -462,7 +462,10 @@ from src.cogs.playback import PlaybackCommands
 from src.cogs.playlist import PlaylistCommands, PlaylistView, SearchResultsView
 from src.cogs.scheduler import Scheduler, PH_TZ, embed_info, format_schedule_time
 from src.cogs.watch import WatchCommands, _write_env_watch_folders, build_watch_remove_picker
-from src.cogs.stats import StatsCommands, build_history_message, build_server_wrapped_message, build_stats_message, build_watched_message, build_wrapped_message, view_info
+from src.cogs.stats import (
+    PERIOD_CHOICES, PERIOD_ERROR, StatsCommands, build_history_message, build_server_wrapped_message,
+    build_stats_message, build_watched_message, build_wrapped_message, parse_period, view_info,
+)
 from src.version import __version__
 from changelog_helper import parse_changelog, whats_new
 from src.config import get_watch_folders_from_env
@@ -1758,8 +1761,8 @@ async def controls(ctx):
 `{prefix}stats` - Show the watch leaderboard
 `{prefix}history [@user]` - List everything someone watched (default: you)
 `{prefix}watched [@user]` - Show someone's latest titles as a poster grid
-`{prefix}wrapped [@user]` - Show someone's all-time watch recap (default: you)
-`{prefix}server_wrapped` - Show the whole server's all-time watch recap
+`{prefix}wrapped [@user] [period]` - Show someone's watch recap (default: you, all time; or `this month`, `2026`, `2026-12`)
+`{prefix}server_wrapped [period]` - Show the whole server's watch recap
         """
         embed.add_field(name="ℹ️ Status & Scheduling", value=status_commands, inline=False)
 
@@ -2634,7 +2637,7 @@ def _build_system_help_embed() -> discord.Embed:
         ),
         inline=False,
     )
-    embed.add_field(name="Watch leaderboard", value="• `/stats`\n• `/history [user]`\n• `/watched [user]`\n• `/wrapped [user]`\n• `/server-wrapped`", inline=False)
+    embed.add_field(name="Watch leaderboard", value="• `/stats`\n• `/history [user]`\n• `/watched [user]`\n• `/wrapped [user] [period]`\n• `/server-wrapped [period]`", inline=False)
     if getattr(Config, 'ENABLE_PREFIX_COMMANDS', True):
         embed.add_field(
             name="Prefix mode",
@@ -2684,23 +2687,41 @@ async def root_watched(interaction: discord.Interaction, user: Optional[discord.
     await interaction.followup.send(**await build_watched_message(stats_service, user or interaction.user, tmdb_service))
 
 
-@bot.tree.command(name="wrapped", description="Show someone's all-time watch recap")
-@app_commands.describe(user="Whose recap (default: you)")
+async def _wrapped_period_autocomplete(interaction: discord.Interaction, current: str):
+    # Suggestions only: a typed year or month (2026, 2026-12) works too
+    return [app_commands.Choice(name=c, value=c) for c in PERIOD_CHOICES if current.lower() in c.lower()]
+
+
+@bot.tree.command(name="wrapped", description="Show someone's watch recap: all time, a year or a month")
+@app_commands.describe(user="Whose recap (default: you)", period="Pick one, or type a year (2026) or month (2026-12). Default: all time")
+@app_commands.autocomplete(period=_wrapped_period_autocomplete)
 @app_commands.guild_only()
-async def root_wrapped(interaction: discord.Interaction, user: Optional[discord.Member] = None):
+async def root_wrapped(interaction: discord.Interaction, user: Optional[discord.Member] = None, period: Optional[str] = None):
+    try:
+        period = parse_period(period)
+    except ValueError:
+        await interaction.response.send_message(PERIOD_ERROR, ephemeral=True)
+        return
     # Poster lookups and downloads can outlast Discord's 3 s reply window
     await interaction.response.defer()
     await interaction.followup.send(
-        **await build_wrapped_message(stats_service, user or interaction.user, tmdb_service, genre_service)
+        **await build_wrapped_message(stats_service, user or interaction.user, tmdb_service, genre_service, period)
     )
 
 
-@bot.tree.command(name="server-wrapped", description="Show the whole server's all-time watch recap")
+@bot.tree.command(name="server-wrapped", description="Show the whole server's watch recap: all time, a year or a month")
+@app_commands.describe(period="Pick one, or type a year (2026) or month (2026-12). Default: all time")
+@app_commands.autocomplete(period=_wrapped_period_autocomplete)
 @app_commands.guild_only()
-async def root_server_wrapped(interaction: discord.Interaction):
+async def root_server_wrapped(interaction: discord.Interaction, period: Optional[str] = None):
+    try:
+        period = parse_period(period)
+    except ValueError:
+        await interaction.response.send_message(PERIOD_ERROR, ephemeral=True)
+        return
     await interaction.response.defer()
     await interaction.followup.send(
-        **await build_server_wrapped_message(stats_service, interaction.guild.name, tmdb_service, genre_service)
+        **await build_server_wrapped_message(stats_service, interaction.guild.name, tmdb_service, genre_service, period)
     )
 
 
