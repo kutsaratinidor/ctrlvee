@@ -10,6 +10,7 @@ import sys
 import types
 import tempfile
 import xml.etree.ElementTree as ET
+from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -23,6 +24,7 @@ from src.cogs import stats as stats_cog  # noqa: E402
 from src.cogs.stats import StatsCommands, build_stats_embed, stats_title_key, tmdb_card, view_info  # noqa: E402
 from src.config import Config  # noqa: E402
 from src.utils import poster_grid  # noqa: E402
+from src.services.genre_service import GenreService  # noqa: E402
 from src.services.stats_service import RECENT_KEEP, StatsService  # noqa: E402
 from src.services.tmdb_service import TMDBService  # noqa: E402
 
@@ -333,6 +335,9 @@ def check_tick():
         ticks(1)
         assert cog.tmdb.get_movie_metadata.call_args.args[:2] == ("Alien", 1979)
         assert entry("alien|1979")["poster"] is None and entry("alien|1979")["poster_checked"] == 1_000_000
+        # The tick files its 30 seconds under an hour and a date
+        ann = StatsService(stats.path).users["1"]
+        assert sum(ann["hours"].values()) == sum(ann["days"].values()) == 30
         # Heat isn't viewed until 5 minutes in; then it's looked up once and comes back empty too
         ticks(8)
         assert cog.tmdb.get_movie_metadata.call_count == 1
@@ -507,6 +512,78 @@ def check_history():
         eve = types.SimpleNamespace(id=5, display_name="Eve")
         assert set(asyncio.run(history(eve))) == {"embed"}
         assert asyncio.run(stats_cog.build_watched_message(stats, eve))["embed"].description == "Nothing watched yet."
+
+    # /wrapped: all-time numbers, without channel-hops or excluded accounts
+    with tempfile.TemporaryDirectory() as tmp:
+        stats = StatsService(os.path.join(tmp, "stats.json"), excluded=[9])
+        def person(name, seconds, finished, progress):
+            return {"name": name, "seconds": seconds, "finished": finished, "progress": progress}
+        stats.users = {
+            "1": person("Ann", 7200, ["heat|1995", "alien|1979"], {
+                "seven|1995": list(range(5)), "hop|2020": [0], "the office s02e03|": list(range(9))}),
+            "2": person("B_b", 9000, ["heat|1995"], {"seven|1995": list(range(6)), "hop|2020": list(range(9))}),
+            "3": person("Cy", 60, ["alien|1979"], {}),
+            "9": person("Streamer", 99999, ["heat|1995", "alien|1979"], {"seven|1995": list(range(9))}),
+        }
+        stats.history = {"1": [
+            {"key": "tv|the office|2", "name": "The Office", "episode": "S02E03", "seconds": 540},
+            {"key": "seven|1995", "name": "Seven (1995)", "seconds": 300},
+            {"key": "heat|1995", "name": "Heat (1995)", "seconds": 6000},
+            {"key": "alien|1979", "name": "Alien (1979)", "seconds": 0, "seen": True},
+        ]}
+        data = stats.wrapped(1)
+        assert (data["rank"], data["watchers"], data["finished"], data["unfinished"]) == (2, 3, 2, 2)
+        assert data["movies"] == {"heat|1995", "alien|1979", "seven|1995"} and data["episodes"] == 1
+        assert data["decades"] == {1990: 2, 1970: 1} and data["twin"] == ("B_b", 2)
+        assert [h["key"] for h in data["top"]] == ["heat|1995", "tv|the office|2", "seven|1995"]
+        assert stats.wrapped(9) is None and stats.wrapped(404) is None
+
+        genres = GenreService(path=os.path.join(tmp, "genres.json"))
+        genres.tmdb_cache = {"heat|1995": {"genres": ["Crime"]}, "seven|1995": {"genres": ["Crime", "Mystery"]}}
+        ann = types.SimpleNamespace(id=1, display_name="Ann")
+        embed = asyncio.run(stats_cog.build_wrapped_message(stats, ann, None, genres))["embed"]
+        fields = {f.name: f.value for f in embed.fields}
+        assert "**1.** Heat (1995) — 1.7 h" in embed.description
+        assert "**2.** The Office · S02 — 0.1 h" in embed.description  # the season, not one episode
+        assert fields["🎭 Top genres"] == "Crime (2)\nMystery (1)"
+        assert fields["👯 Watch twin"] == "B\\_b\n2 titles in common"
+        assert "🌙 Peak hour" not in fields  # nothing recorded by hour yet
+
+        # By hour and day: 11 PM and past midnight are two days; a gap ends the streak
+        for day, hour, seconds in ((24, 23, 600), (25, 0, 900), (26, 23, 600), (28, 12, 300), (29, 12, 60)):
+            stats.record({1: "Ann"}, None, 0, 0, seconds, datetime(2026, 12, day, hour))
+        stats.record({2: "B_b", 9: "Streamer"}, None, 0, 0, 1800, datetime(2026, 12, 28, 12))
+        stats.save()
+        stats = StatsService(stats.path, excluded=[9])  # survives a restart
+        embed = asyncio.run(stats_cog.build_wrapped_message(stats, ann))["embed"]
+        fields = {f.name: f.value for f in embed.fields}
+        assert fields["🌙 Peak hour"] == "11 PM to 12 AM (PH time)"
+        assert fields["🔥 Biggest day"] == "Fri, Dec 25, 2026\n0.2 h"
+        assert fields["📆 Longest streak"] == "3 days in a row"
+        assert embed.footer.text.endswith("since Dec 24, 2026")
+
+        # /server-wrapped: times add up per person, titles count once, the streamer is left out
+        stats.history["2"] = [{"key": "seven|1995", "name": "Seven (1995)", "seconds": 7200, "poster": "p"}]
+        data = stats.server_wrapped()
+        assert data["seconds"] == 7200 + 2460 + 9000 + 1800 + 60 and data["watchers"] == 3
+        assert (data["finished"], data["unfinished"], len(data["movies"])) == (2, 3, 4)
+        assert data["top"][0]["key"] == "seven|1995" and data["top"][0]["seconds"] == 7500
+        assert data["top"][0]["poster"] == "p" and data["duo"] == ("B_b", "Ann", 2)
+        assert data["hours"][12] == 300 + 60 + 1800
+        data["top"][0]["seconds"] = 0  # a copy: the stored history mustn't change
+        assert stats.history["2"][0]["seconds"] == 7200
+        lookups = []
+        with mock.patch.object(stats_cog, "tmdb_card", lambda tmdb, item: lookups.append(item) or {"poster": None}), \
+                mock.patch.object(stats_cog, "_with_grid", mock.AsyncMock(side_effect=lambda card, *_: {"embed": card})):
+            embed = asyncio.run(stats_cog.build_server_wrapped_message(stats, "Movie_Club", mock.Mock(), genres))["embed"]
+        assert len(lookups) == 2 and stats.history["1"][2]["poster"] is None
+        assert embed.title == "🎁 Movie\\_Club's CtrlVee Wrapped" and "watched by 3 people" in embed.description
+        fields = {f.name: f.value for f in embed.fields}
+        assert fields["🏆 Top watchers"].startswith("1. B\\_b — 3.0 h\n2. Ann")
+        assert StatsService(os.path.join(tmp, "none.json")).server_wrapped() is None
+
+        eve = types.SimpleNamespace(id=5, display_name="Eve")
+        assert asyncio.run(stats_cog.build_wrapped_message(stats, eve))["embed"].description == "Nothing watched yet."
 
 if __name__ == "__main__":
     main()

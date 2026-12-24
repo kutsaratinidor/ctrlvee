@@ -1,3 +1,10 @@
+## 1.36.0 - 2026-12-24
+
+### Added
+- **CtrlVee Wrapped**: `/wrapped [user]` (or `!wrapped [@user]`) shows someone's all-time watch recap: hours and rank, movies and episodes, finished titles, top genres, favorite decade, the person they share the most titles with, a playful watching style, and their 6 most-watched titles over a poster grid. It uses the stats already collected, so it works right away.
+- **Server Wrapped**: `/server-wrapped` (or `!server_wrapped`) shows the same recap for everyone together, with combined watch time, the top 3 watchers and the two people with the most titles in common.
+- **Time-of-day and daily tracking**: watch time is now also recorded by hour and by date (Philippines time), and both recaps show peak hour, biggest day and longest daily streak. Only time watched from this version on is counted.
+
 ## 1.35.0 - 2026-12-17
 
 ### Added

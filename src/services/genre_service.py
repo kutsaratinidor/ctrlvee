@@ -226,6 +226,13 @@ class GenreService:
         entry = self.tmdb_cache.get(title_key(os.path.basename(path)))
         return entry["genres"] if entry else None
 
+    def genres_for_key(self, key: str) -> list:
+        """Genres for a watch-stats "title|year" key; [] when unknown."""
+        key = _fold(key)
+        if key.endswith("|"):  # too generic without a year, as in _radarr_genres
+            return []
+        return self._by_title.get(key) or self.tmdb_cache.get(key, {}).get("genres") or []
+
     def fill_from_tmdb(self, items, limit: int = TMDB_LOOKUPS_PER_RUN) -> int:
         """Look up to `limit` playlist movies Radarr doesn't know on TMDB (blocking).
         Returns how many were tried."""

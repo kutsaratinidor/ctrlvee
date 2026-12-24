@@ -470,6 +470,8 @@ Scheduling commands need an allowed role, but you don't need to be in the voice 
 - `!stats` (alias: `leaderboard`), or `/stats` — open to everyone
 - `!history [@user]`, or `/history [user]` — open to everyone; defaults to you
 - `!watched [@user]`, or `/watched [user]` — open to everyone; defaults to you
+- `!wrapped [@user]`, or `/wrapped [user]` — open to everyone; defaults to you
+- `!server_wrapped` (alias: `serverwrapped`), or `/server-wrapped` — open to everyone
 
 `/system status` and `!sysstatus` show whether the bot is healthy: version and uptime, Discord latency, whether VLC answers and what it's doing, the voice connection, and whether the watch-folder scanner is running. The card is green when all of those are fine and orange otherwise. Below that are a few host numbers from `psutil`: CPU use (measured over one second), load average, memory in use, free disk where the bot keeps its files, host uptime and the bot's own memory. They work on Linux, macOS and Windows. Windows has no load average: it's estimated, starts at 0 and builds up after the bot starts, and is left out if Windows performance counters are disabled. The slash reply is visible only to you, and the card never shows hostnames, paths or keys.
 
@@ -488,6 +490,12 @@ Below the ladders, a Recently Watched card lists the last titles people actually
 `/history` and `!history` list everything one person watched, newest first, 10 a page with ◀ ▶ buttons: title (linked to TMDB once known), latest episode for a show, hours they were in the room for it, the date, and ✅ for a movie they finished. A title is listed once the person has been in the room for 5 minutes of it, and episodes of one show and season share a line. Each person keeps their last 100 titles in `watch_stats_history.json`. `STATS_EXCLUDED_USER_IDS` accounts have no history.
 
 `/watched` and `!watched` show that person's latest 16 titles as a poster grid (up to 4x4), like the Recently Watched card. Missing posters are looked up on TMDB when the command runs and kept; a title TMDB can't find stays a grey tile.
+
+`/wrapped` and `!wrapped` show a Spotify Wrapped-style recap of everything tracked for that person so far: watch time and rank, movies and episodes seen (5 minutes or more) and finished, top genres (movies Radarr or the genre cache knows), favorite decade, a watch twin (whoever shares the most titles with them), a playful watching style, and their 6 most-watched titles over a poster grid. Most watched comes from the last 100 titles in their history, so it can miss time from before history was kept. `STATS_EXCLUDED_USER_IDS` accounts have no recap and are never someone's twin.
+
+`/server-wrapped` and `!server_wrapped` show the same recap for everyone together: combined watch time, the top 3 watchers, the two people with the most titles in common, and the room's most-watched titles. Times are added up per person, so two people watching a 2-hour movie count as 4 hours; a title several people saw counts once.
+
+Both recaps also show peak hour, biggest day and longest streak (consecutive days with 5 minutes or more), all in Philippines time, so watching past midnight counts toward two days. These are recorded from 1.36.0 on, as `hours` and `days` in `watch_stats.json`; the card's footer says since when.
 
 The first start with history rebuilds it from what's already stored: the Recently Watched list (with dates and time), then each person's finished and part-watched titles from `watch_stats.json` that the list no longer holds. Those have no date, and finished ones show no hours, since their minutes aren't kept once finished. To rebuild again, stop the bot and delete `watch_stats_history.json`.
 

@@ -2,6 +2,9 @@ import json
 import logging
 import os
 import time
+from collections import Counter
+from datetime import date, datetime
+from itertools import combinations
 
 from ..utils.media_utils import MediaUtils
 
@@ -180,11 +183,13 @@ class StatsService:
             for e in self.recent if self.is_viewed(e)
         ][:limit]
 
-    def record(self, viewers: dict, title_key: str | None, position: int, length: int, seconds: int) -> None:
+    def record(self, viewers: dict, title_key: str | None, position: int, length: int, seconds: int,
+               when: datetime | None = None) -> None:
         """Credit each viewer ({user_id: name}) for `seconds` at `position` of a `length`-second title.
 
         Progress is the set of minutes seen rather than a running total, so rewinds
-        don't count twice and skipped parts don't count at all.
+        don't count twice and skipped parts don't count at all. `when` is the local time the
+        seconds are filed under, by hour of day and by date.
         """
         bucket = position // BUCKET_SECONDS
         needed = -(-length // BUCKET_SECONDS) * FINISHED_FRACTION
@@ -192,6 +197,10 @@ class StatsService:
             user = self.users.setdefault(str(user_id), {"name": name, "seconds": 0, "finished": [], "progress": {}})
             user["name"] = name
             user["seconds"] += seconds
+            if when:
+                for field, slot in (("hours", str(when.hour)), ("days", when.date().isoformat())):
+                    totals = user.setdefault(field, {})  # missing in files from before 1.36
+                    totals[slot] = totals.get(slot, 0) + seconds
             if not title_key or length <= 0 or title_key in user["finished"]:
                 continue
             seen = user["progress"].setdefault(title_key, [])
@@ -200,6 +209,98 @@ class StatsService:
             if len(seen) >= needed:
                 user["finished"].append(title_key)
                 del user["progress"][title_key]
+
+    def _titles(self, user_id: str) -> tuple[set, set]:
+        """(finished, unfinished) ladder keys, all-time. Titles seen for under
+        RECENT_MIN_SECONDS are left out, so channel-hops don't count."""
+        user = self.users[user_id]
+        return set(user["finished"]), {
+            key for key, minutes in user["progress"].items() if len(minutes) * BUCKET_SECONDS >= RECENT_MIN_SECONDS
+        }
+
+    def _ranked(self) -> list:
+        """IDs of everyone with watch time, most first, without excluded accounts."""
+        return sorted(
+            (u for u, data in self.users.items() if data["seconds"] and u not in self.excluded),
+            key=lambda u: -self.users[u]["seconds"],
+        )
+
+    def _recap(self, user_ids: list, top: int = 6) -> dict:
+        """All-time numbers over one or more people; a title several of them saw counts once,
+        while times add up per person."""
+        finished, started, hours, days, watched = set(), set(), Counter(), Counter(), {}
+        for user_id in user_ids:
+            done, unfinished = self._titles(user_id)
+            finished |= done
+            started |= unfinished
+            hours.update({int(h): sec for h, sec in self.users[user_id].get("hours", {}).items()})
+            days.update(self.users[user_id].get("days", {}))
+            # ponytail: from the last HISTORY_KEEP titles, and hours from before history existed are
+            # missing for finished ones; keep per-title totals in the ladder file if that matters
+            for entry in self.user_history(user_id):
+                if not entry["seconds"]:
+                    continue
+                mine = watched.setdefault(entry["key"], {**entry, "seconds": 0})
+                mine["seconds"] += entry["seconds"]
+                if entry.get("poster") and not mine.get("poster"):
+                    mine.update({k: entry[k] for k in ("title", "url", "poster") if k in entry})
+        titles = finished | started
+        episodes = {key for key in titles if self._key_view(key)[2]}
+        return {
+            "seconds": sum(self.users[u]["seconds"] for u in user_ids),
+            "finished": len(finished),
+            "unfinished": len(titles) - len(finished),
+            "movies": titles - episodes,
+            "episodes": len(episodes),
+            "decades": Counter(int(year) // 10 * 10 for _, _, year in (k.partition("|") for k in titles) if year),
+            "hours": hours,
+            "days": days,
+            "streak": self._streak(days),
+            "top": sorted(watched.values(), key=lambda h: -h["seconds"])[:top],
+        }
+
+    @staticmethod
+    def _streak(days: dict) -> int:
+        """Longest run of consecutive days with at least RECENT_MIN_SECONDS watched."""
+        best = run = 0
+        previous = None
+        for day in sorted(date.fromisoformat(d).toordinal() for d, sec in days.items() if sec >= RECENT_MIN_SECONDS):
+            run = run + 1 if previous == day - 1 else 1
+            best, previous = max(best, run), day
+        return best
+
+    def _shared(self, a: str, b: str) -> int:
+        """How many titles both people have seen."""
+        return len(set().union(*self._titles(a)) & set().union(*self._titles(b)))
+
+    def wrapped(self, user_id) -> dict | None:
+        """The numbers behind /wrapped, or None for excluded accounts and people with no watch time."""
+        user_id = str(user_id)
+        ranked = self._ranked()
+        if user_id not in ranked:
+            return None
+        shared = {u: self._shared(user_id, u) for u in ranked if u != user_id}
+        twin = max(shared, key=shared.get, default=None)
+        return {
+            **self._recap([user_id]),
+            "rank": ranked.index(user_id) + 1,
+            "watchers": len(ranked),
+            "twin": (self.users[twin]["name"], shared[twin]) if twin and shared[twin] else None,
+        }
+
+    def server_wrapped(self) -> dict | None:
+        """The numbers behind /server-wrapped: everyone together. None before any watch time."""
+        ranked = self._ranked()
+        if not ranked:
+            return None
+        pairs = {(a, b): self._shared(a, b) for a, b in combinations(ranked, 2)}
+        duo = max(pairs, key=pairs.get, default=None)
+        return {
+            **self._recap(ranked),
+            "user_ids": ranked,
+            "watchers": len(ranked),
+            "duo": (*(self.users[u]["name"] for u in duo), pairs[duo]) if duo and pairs[duo] else None,
+        }
 
     def ladders(self, limit: int = 10) -> tuple[list, list]:
         """Top (name, seconds) by watch time and top (name, count) by finished titles."""

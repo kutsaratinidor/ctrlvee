@@ -462,7 +462,7 @@ from src.cogs.playback import PlaybackCommands
 from src.cogs.playlist import PlaylistCommands, PlaylistView, SearchResultsView
 from src.cogs.scheduler import Scheduler, PH_TZ, embed_info, format_schedule_time
 from src.cogs.watch import WatchCommands, _write_env_watch_folders, build_watch_remove_picker
-from src.cogs.stats import StatsCommands, build_history_message, build_stats_message, build_watched_message, view_info
+from src.cogs.stats import StatsCommands, build_history_message, build_server_wrapped_message, build_stats_message, build_watched_message, build_wrapped_message, view_info
 from src.version import __version__
 from changelog_helper import parse_changelog, whats_new
 from src.config import get_watch_folders_from_env
@@ -809,6 +809,8 @@ def _register_app_command_groups() -> None:
         root_stats,
         root_history,
         root_watched,
+        root_wrapped,
+        root_server_wrapped,
     ]
     for group in groups:
         try:
@@ -972,7 +974,7 @@ async def setup_hook():
         await bot.add_cog(PlaylistCommands(bot, vlc, tmdb_service, watch_service, genre_service))
         await bot.add_cog(Scheduler(bot, vlc))
         await bot.add_cog(WatchCommands(bot, watch_service, vlc))
-        await bot.add_cog(StatsCommands(bot, vlc, stats_service, tmdb_service))
+        await bot.add_cog(StatsCommands(bot, vlc, stats_service, tmdb_service, genre_service))
         logger.info("Cogs loaded successfully")
         await _start_status_page()
 
@@ -1756,6 +1758,8 @@ async def controls(ctx):
 `{prefix}stats` - Show the watch leaderboard
 `{prefix}history [@user]` - List everything someone watched (default: you)
 `{prefix}watched [@user]` - Show someone's latest titles as a poster grid
+`{prefix}wrapped [@user]` - Show someone's all-time watch recap (default: you)
+`{prefix}server_wrapped` - Show the whole server's all-time watch recap
         """
         embed.add_field(name="ℹ️ Status & Scheduling", value=status_commands, inline=False)
 
@@ -2630,7 +2634,7 @@ def _build_system_help_embed() -> discord.Embed:
         ),
         inline=False,
     )
-    embed.add_field(name="Watch leaderboard", value="• `/stats`\n• `/history [user]`\n• `/watched [user]`", inline=False)
+    embed.add_field(name="Watch leaderboard", value="• `/stats`\n• `/history [user]`\n• `/watched [user]`\n• `/wrapped [user]`\n• `/server-wrapped`", inline=False)
     if getattr(Config, 'ENABLE_PREFIX_COMMANDS', True):
         embed.add_field(
             name="Prefix mode",
@@ -2678,6 +2682,26 @@ async def root_watched(interaction: discord.Interaction, user: Optional[discord.
     # Poster lookups and downloads can outlast Discord's 3 s reply window
     await interaction.response.defer()
     await interaction.followup.send(**await build_watched_message(stats_service, user or interaction.user, tmdb_service))
+
+
+@bot.tree.command(name="wrapped", description="Show someone's all-time watch recap")
+@app_commands.describe(user="Whose recap (default: you)")
+@app_commands.guild_only()
+async def root_wrapped(interaction: discord.Interaction, user: Optional[discord.Member] = None):
+    # Poster lookups and downloads can outlast Discord's 3 s reply window
+    await interaction.response.defer()
+    await interaction.followup.send(
+        **await build_wrapped_message(stats_service, user or interaction.user, tmdb_service, genre_service)
+    )
+
+
+@bot.tree.command(name="server-wrapped", description="Show the whole server's all-time watch recap")
+@app_commands.guild_only()
+async def root_server_wrapped(interaction: discord.Interaction):
+    await interaction.response.defer()
+    await interaction.followup.send(
+        **await build_server_wrapped_message(stats_service, interaction.guild.name, tmdb_service, genre_service)
+    )
 
 
 @system_group.command(name="version", description="Show CtrlVee version and configuration summary")

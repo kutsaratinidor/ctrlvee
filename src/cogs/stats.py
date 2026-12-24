@@ -2,7 +2,8 @@ import asyncio
 import io
 import logging
 import time
-from datetime import datetime, time as dtime
+from collections import Counter
+from datetime import date, datetime, time as dtime
 from urllib.parse import unquote
 
 import discord
@@ -134,6 +135,7 @@ async def build_stats_message(stats) -> dict:
 HISTORY_PAGE = 10
 WATCHED_MAX = 16  # /watched grid: up to 4x4
 WATCHED_FILENAME = "watched.jpg"
+WRAPPED_FILENAME = "wrapped.jpg"
 
 
 def _history_line(rank: int, entry: dict) -> str:
@@ -197,12 +199,10 @@ def build_history_message(stats, user) -> dict:
     return message
 
 
-async def build_watched_message(stats, user, tmdb=None) -> dict:
-    """Keyword arguments for send(): `user`'s latest WATCHED_MAX titles over a poster grid,
-    like the /stats Recently Watched card. Missing posters are looked up on TMDB first."""
-    recent = stats.user_history(user.id)[:WATCHED_MAX]
+async def _fill_history_posters(stats, user_ids: list, entries: list, tmdb) -> None:
+    """Look up missing posters for history `entries` on TMDB, and keep them in these people's histories."""
     # ponytail: no hourly retry like the /stats grid; a title TMDB missed once stays a grey tile
-    missing = [e for e in recent if "poster" not in e] if tmdb else []
+    missing = [e for e in entries if "poster" not in e] if tmdb else []
 
     async def look_up(entry):
         # A line rebuilt from the ladder file has no uri; its episode tells TMDB it's a show
@@ -215,24 +215,141 @@ async def build_watched_message(stats, user, tmdb=None) -> dict:
 
     for entry, found in zip(missing, await asyncio.gather(*map(look_up, missing))):
         entry.update(found)
-        stats.set_history_poster(user.id, entry["key"], found)
+        for user_id in user_ids:
+            stats.set_history_poster(user_id, entry["key"], found)
     if missing:
         stats.save()
+
+
+async def _with_grid(card: discord.Embed, entries: list, filename: str) -> dict:
+    """Keyword arguments for send(): `card` over a poster grid of `entries`, or alone without posters."""
+    if not any(e.get("poster") for e in entries):
+        return {"embed": card}
+    try:
+        from ..utils import poster_grid
+        jpeg, _ = await asyncio.to_thread(poster_grid.render, [(e.get("title") or e["name"], e.get("poster")) for e in entries])
+    except Exception:
+        logger.exception("Poster grid failed; sending the card without it")
+        return {"embed": card}
+    card.set_image(url=f"attachment://{filename}")
+    return {"embed": card, "file": discord.File(io.BytesIO(jpeg), filename=filename)}
+
+
+async def build_watched_message(stats, user, tmdb=None) -> dict:
+    """Keyword arguments for send(): `user`'s latest WATCHED_MAX titles over a poster grid,
+    like the /stats Recently Watched card. Missing posters are looked up on TMDB first."""
+    recent = stats.user_history(user.id)[:WATCHED_MAX]
+    await _fill_history_posters(stats, [user.id], recent, tmdb)
     card = discord.Embed(
         title=f"🎬 Recently Watched by {discord.utils.escape_markdown(_display_name(user))}",
         description="\n".join(_recent_line(rank, e) for rank, e in enumerate(recent, 1)) or "Nothing watched yet.",
         color=discord.Color.blurple(),
     )
-    if not any(e.get("poster") for e in recent):
+    return await _with_grid(card, recent, WATCHED_FILENAME)
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}{'' if n == 1 else 's'}"
+
+
+def _persona(data: dict) -> str:
+    """A playful label for someone's watching style; the first that fits wins."""
+    titles = data["finished"] + data["unfinished"]
+    decade = data["decades"].most_common(1)
+    if titles < 3:
+        return "🌱 **The Newcomer**: just getting started"
+    if data["episodes"] > len(data["movies"]):
+        return "📺 **The Binge-Watcher**: just one more episode"
+    if data["finished"] >= titles * 0.7:
+        return "🏁 **The Finisher**: stays until the credits"
+    if data["unfinished"] >= titles * 0.7:
+        return "🦋 **The Sampler**: a bit of everything, the end of very little"
+    if decade and decade[0][0] < 2000:
+        return "🕰️ **The Time Traveler**: they don't make them like they used to"
+    return "🍿 **The Regular**: always up for a movie"
+
+
+def _top_lines(top: list) -> str:
+    # A show's line is a whole season, so label it S02 rather than its latest episode
+    return "\n\n**Most watched**\n" + "\n".join(
+        f"{_recent_line(rank, {**e, 'episode': (e.get('episode') or '').split('E')[0]})} — {e['seconds'] / 3600:.1f} h"
+        for rank, e in enumerate(top, 1)
+    ) if top else ""
+
+
+def _hour_label(hour: int) -> str:
+    return f"{hour % 12 or 12} {'AM' if hour % 24 < 12 else 'PM'}"
+
+
+def _add_recap_fields(card: discord.Embed, data: dict, genres) -> None:
+    """The fields the personal and server recaps share."""
+    card.add_field(
+        name="🎬 Titles",
+        value=f"{_count(len(data['movies']), 'movie')}, {_count(data['episodes'], 'episode')}\n"
+              f"{data['finished']} finished, {data['unfinished']} not yet",
+    )
+    tally = Counter(g for key in data["movies"] for g in genres.genres_for_key(key)) if genres else None
+    if tally:
+        card.add_field(name="🎭 Top genres", value="\n".join(f"{g} ({n})" for g, n in tally.most_common(3)))
+    if data["decades"]:
+        decade, n = data["decades"].most_common(1)[0]
+        card.add_field(name="📅 Favorite decade", value=f"{decade}s ({_count(n, 'title')})")
+    footer = "All-time, since tracking began"
+    if data["days"]:
+        hour = data["hours"].most_common(1)[0][0]
+        day, seconds = data["days"].most_common(1)[0]
+        card.add_field(name="🌙 Peak hour", value=f"{_hour_label(hour)} to {_hour_label(hour + 1)} (PH time)")
+        card.add_field(name="🔥 Biggest day", value=f"{date.fromisoformat(day):%a, %b %d, %Y}\n{seconds / 3600:.1f} h")
+        if data["streak"] > 1:
+            card.add_field(name="📆 Longest streak", value=f"{data['streak']} days in a row")
+        # Recorded later than the rest, so say from when
+        footer += f" · hours and days since {date.fromisoformat(min(data['days'])):%b %d, %Y}"
+    card.set_footer(text=footer)
+
+
+async def build_wrapped_message(stats, user, tmdb=None, genres=None) -> dict:
+    """Keyword arguments for send(): `user`'s all-time recap over posters of their top titles."""
+    data = stats.wrapped(user.id)
+    card = discord.Embed(
+        title=f"🎁 {discord.utils.escape_markdown(_display_name(user))}'s CtrlVee Wrapped",
+        color=discord.Color.fuchsia(),
+    )
+    if data is None:
+        card.description = "Nothing watched yet."
         return {"embed": card}
-    try:
-        from ..utils import poster_grid
-        jpeg, _ = await asyncio.to_thread(poster_grid.render, [(e.get("title") or e["name"], e.get("poster")) for e in recent])
-    except Exception:
-        logger.exception("Watched poster grid failed; sending the list without it")
+    await _fill_history_posters(stats, [user.id], data["top"], tmdb)
+    card.description = _persona(data) + _top_lines(data["top"])
+    card.add_field(name="⏱️ Watch time", value=f"{data['seconds'] / 3600:.1f} h\n#{data['rank']} of {data['watchers']} in the room")
+    if data["twin"]:
+        name, n = data["twin"]
+        card.add_field(name="👯 Watch twin", value=f"{discord.utils.escape_markdown(name)}\n{_count(n, 'title')} in common")
+    _add_recap_fields(card, data, genres)
+    return await _with_grid(card, data["top"], WRAPPED_FILENAME)
+
+
+async def build_server_wrapped_message(stats, server_name: str, tmdb=None, genres=None) -> dict:
+    """Keyword arguments for send(): everyone's all-time recap together, over posters of the top titles."""
+    data = stats.server_wrapped()
+    card = discord.Embed(
+        title=f"🎁 {discord.utils.escape_markdown(server_name)}'s CtrlVee Wrapped", color=discord.Color.fuchsia(),
+    )
+    if data is None:
+        card.description = "Nothing watched yet."
         return {"embed": card}
-    card.set_image(url=f"attachment://{WATCHED_FILENAME}")
-    return {"embed": card, "file": discord.File(io.BytesIO(jpeg), filename=WATCHED_FILENAME)}
+    await _fill_history_posters(stats, data["user_ids"], data["top"], tmdb)
+    card.description = (
+        f"**{data['seconds'] / 3600:.1f} h** watched by {'1 person' if data['watchers'] == 1 else str(data['watchers']) + ' people'}, "
+        "everyone's time added up" + _top_lines(data["top"])
+    )
+    card.add_field(name="🏆 Top watchers", value=_format_ladder(stats.ladders(3)[0], lambda s: f"{s / 3600:.1f} h"))
+    if data["duo"]:
+        a, b, n = data["duo"]
+        card.add_field(
+            name="👯 Closest duo",
+            value=f"{discord.utils.escape_markdown(a)} & {discord.utils.escape_markdown(b)}\n{_count(n, 'title')} in common",
+        )
+    _add_recap_fields(card, data, genres)
+    return await _with_grid(card, data["top"], WRAPPED_FILENAME)
 
 
 def announce_time() -> dtime | None:
@@ -255,11 +372,12 @@ def _announce_text() -> str:
 class StatsCommands(commands.Cog):
     """Tracks who is in the voice room during playback and shows the leaderboard."""
 
-    def __init__(self, bot: commands.Bot, vlc, stats, tmdb=None):
+    def __init__(self, bot: commands.Bot, vlc, stats, tmdb=None, genres=None):
         self.bot = bot
         self.vlc = vlc
         self.stats = stats
         self.tmdb = tmdb
+        self.genres = genres
         self._empty_since = None  # monotonic time the room last went watcher-free
 
     async def cog_load(self):
@@ -316,6 +434,7 @@ class StatsCommands(commands.Cog):
                 int(status.findtext('time') or 0),
                 int(status.findtext('length') or 0),
                 TICK_SECONDS,
+                datetime.now(PH_TZ),
             )
             if item is not None:
                 entry = self.stats.record_view(*view_info(item), viewers, TICK_SECONDS)
@@ -394,4 +513,20 @@ class StatsCommands(commands.Cog):
         """Show someone's latest titles over a poster grid (default: you)."""
         async with ctx.typing():
             message = await build_watched_message(self.stats, member or ctx.author, self.tmdb)
+        await ctx.send(**message)
+
+    @commands.command(name="wrapped")
+    @commands.guild_only()
+    async def wrapped_cmd(self, ctx: commands.Context, member: discord.Member = None):
+        """Show someone's all-time watch recap (default: you)."""
+        async with ctx.typing():
+            message = await build_wrapped_message(self.stats, member or ctx.author, self.tmdb, self.genres)
+        await ctx.send(**message)
+
+    @commands.command(name="server_wrapped", aliases=["serverwrapped"])
+    @commands.guild_only()
+    async def server_wrapped_cmd(self, ctx: commands.Context):
+        """Show the whole server's all-time watch recap."""
+        async with ctx.typing():
+            message = await build_server_wrapped_message(self.stats, ctx.guild.name, self.tmdb, self.genres)
         await ctx.send(**message)
