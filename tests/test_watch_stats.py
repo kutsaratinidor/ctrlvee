@@ -25,7 +25,7 @@ from src.cogs.stats import StatsCommands, build_stats_embed, stats_title_key, tm
 from src.config import Config  # noqa: E402
 from src.utils import poster_grid  # noqa: E402
 from src.services.genre_service import GenreService  # noqa: E402
-from src.services.stats_service import RECENT_KEEP, StatsService  # noqa: E402
+from src.services.stats_service import HISTORY_KEEP, RECENT_KEEP, StatsService  # noqa: E402
 from src.services.tmdb_service import TMDBService  # noqa: E402
 
 
@@ -338,6 +338,8 @@ def check_tick():
         # The tick files its 30 seconds under an hour and a date
         ann = StatsService(stats.path).users["1"]
         assert sum(ann["hours"].values()) == sum(ann["days"].values()) == 30
+        months = StatsService(stats.path).titles["seconds"]["1"]["heat|1995"]
+        assert list(months.values()) == [30] and len(next(iter(months))) == len("2026-12")
         # Heat isn't viewed until 5 minutes in; then it's looked up once and comes back empty too
         ticks(8)
         assert cog.tmdb.get_movie_metadata.call_count == 1
@@ -407,12 +409,21 @@ def check_daily_announcement():
         class Channel:
             def __init__(self, cid):
                 self.cid = cid
+                self.guild = types.SimpleNamespace(name="Movie Club")
 
             async def send(self, **kwargs):
                 if self.cid == 2:
                     raise discord.HTTPException(types.SimpleNamespace(status=403, reason="Forbidden"), "no access")
                 sent[self.cid] = kwargs
+                log.append((self.cid, kwargs["content"][0]))
 
+        def on(day):
+            # Pin "now" in the cog; 23:59 PH time so a UTC mix-up would show as the wrong day
+            clock = mock.Mock(wraps=datetime)
+            clock.now.side_effect = lambda tz: datetime(2026, 12, day, 23, 59, tzinfo=tz)
+            return mock.patch.object(stats_cog, "datetime", clock)
+
+        log = []
         bot = types.SimpleNamespace(get_channel=lambda cid: Channel(cid))
         cog = StatsCommands(bot, mock.Mock(), stats)
         cog._announce.change_interval(time=stats_cog.announce_time())
@@ -428,8 +439,17 @@ def check_daily_announcement():
             stats.record_view(*view_info(_leaf("Heat (1995).mkv")), {1: "Ann"}, 300)
             stats.recent[0]["poster"] = "https://image.tmdb.org/t/p/w500/heat.jpg"
             stats_cog._grid_cache[:] = [None, None]
-            with mock.patch.object(Config, "ENABLE_SLASH_COMMANDS", True):
+            with mock.patch.object(Config, "ENABLE_SLASH_COMMANDS", True), on(30):
                 asyncio.run(cog._announce.coro(cog))
+            assert log == [(1, "📊"), (3, "📊")]
+            daily = dict(sent)
+            log.clear()
+            # December 31: the server recap follows the leaderboard
+            with on(31):
+                asyncio.run(cog._announce.coro(cog))
+            assert log == [(1, "📊"), (1, "🎆"), (3, "📊"), (3, "🎆")]
+            assert sent[1]["embed"].title == "🎁 Movie Club's CtrlVee Wrapped"
+            sent = daily
         assert sorted(sent) == [1, 3]
         assert sent[1]["content"].startswith("📊 **Daily watch stats**") and "`/stats`" in sent[1]["content"]
         assert [e.title for e in sent[3]["embeds"]] == ["🏆 Watch Leaderboard", "🎬 Recently Watched"]
@@ -531,6 +551,7 @@ def check_history():
             {"key": "heat|1995", "name": "Heat (1995)", "seconds": 6000},
             {"key": "alien|1979", "name": "Alien (1979)", "seconds": 0, "seen": True},
         ]}
+        stats._seed_titles()
         data = stats.wrapped(1)
         assert (data["rank"], data["watchers"], data["finished"], data["unfinished"]) == (2, 3, 2, 2)
         assert data["movies"] == {"heat|1995", "alien|1979", "seven|1995"} and data["episodes"] == 1
@@ -564,6 +585,7 @@ def check_history():
 
         # /server-wrapped: times add up per person, titles count once, the streamer is left out
         stats.history["2"] = [{"key": "seven|1995", "name": "Seven (1995)", "seconds": 7200, "poster": "p"}]
+        stats._seed_titles()
         data = stats.server_wrapped()
         assert data["seconds"] == 7200 + 2460 + 9000 + 1800 + 60 and data["watchers"] == 3
         assert (data["finished"], data["unfinished"], len(data["movies"])) == (2, 3, 4)
@@ -576,11 +598,33 @@ def check_history():
         with mock.patch.object(stats_cog, "tmdb_card", lambda tmdb, item: lookups.append(item) or {"poster": None}), \
                 mock.patch.object(stats_cog, "_with_grid", mock.AsyncMock(side_effect=lambda card, *_: {"embed": card})):
             embed = asyncio.run(stats_cog.build_server_wrapped_message(stats, "Movie_Club", mock.Mock(), genres))["embed"]
-        assert len(lookups) == 2 and stats.history["1"][2]["poster"] is None
+        assert len(lookups) == 2 and stats.titles["info"]["heat|1995"]["poster"] is None
         assert embed.title == "🎁 Movie\\_Club's CtrlVee Wrapped" and "watched by 3 people" in embed.description
         fields = {f.name: f.value for f in embed.fields}
         assert fields["🏆 Top watchers"].startswith("1. B\\_b — 3.0 h\n2. Ann")
         assert StatsService(os.path.join(tmp, "none.json")).server_wrapped() is None
+
+        # Time in the room together, both ways, never with the streamer
+        assert stats.wrapped(1)["buddy"] is None and stats.server_wrapped()["buddies"] is None
+        stats.record({1: "Ann", 3: "Cy", 9: "Streamer"}, None, 0, 0, 3600)
+        stats.record({1: "Ann", 2: "B_b", 9: "Streamer"}, None, 0, 0, 1800)
+        assert stats.wrapped(1)["buddy"] == ("Cy", 3600) and stats.wrapped(2)["buddy"] == ("Ann", 1800)
+        assert set(stats.server_wrapped()["buddies"]) == {"Ann", "Cy", 3600}
+
+        # Lifetime hours outlive the 100-title history, by month, and keep a poster once found
+        for month in (11, 12):
+            stats.record_view("old|2001", "Old (2001)", None, {3: "Cy"}, 4000, datetime(2026, month, 1))
+        stats.set_history_poster(3, "old|2001", {"title": "Old", "poster": "p"})
+        for n in range(HISTORY_KEEP):
+            stats.record_view(f"n{n}|", f"N{n}", None, {3: "Cy"}, 300)
+        stats.record_view("old|2001", "Old (2001)", None, {2: "B_b"}, 30)
+        stats.set_history_poster(2, "old|2001", {"poster": None})
+        stats.save()
+        stats = StatsService(stats.path, excluded=[9])
+        assert all(h["key"] != "old|2001" for h in stats.history["3"])
+        assert stats.titles["seconds"]["3"]["old|2001"] == {"2026-11": 4000, "2026-12": 4000}
+        first = stats.wrapped(3)["top"][0]
+        assert (first["key"], first["seconds"], first["title"], first["poster"]) == ("old|2001", 8000, "Old", "p")
 
         eve = types.SimpleNamespace(id=5, display_name="Eve")
         assert asyncio.run(stats_cog.build_wrapped_message(stats, eve))["embed"].description == "Nothing watched yet."

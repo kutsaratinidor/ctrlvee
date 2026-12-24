@@ -323,6 +323,9 @@ async def build_wrapped_message(stats, user, tmdb=None, genres=None) -> dict:
     if data["twin"]:
         name, n = data["twin"]
         card.add_field(name="👯 Watch twin", value=f"{discord.utils.escape_markdown(name)}\n{_count(n, 'title')} in common")
+    if data["buddy"]:
+        name, seconds = data["buddy"]
+        card.add_field(name="🛋️ Couch buddy", value=f"{discord.utils.escape_markdown(name)}\n{seconds / 3600:.1f} h together")
     _add_recap_fields(card, data, genres)
     return await _with_grid(card, data["top"], WRAPPED_FILENAME)
 
@@ -348,6 +351,12 @@ async def build_server_wrapped_message(stats, server_name: str, tmdb=None, genre
             name="👯 Closest duo",
             value=f"{discord.utils.escape_markdown(a)} & {discord.utils.escape_markdown(b)}\n{_count(n, 'title')} in common",
         )
+    if data["buddies"]:
+        a, b, seconds = data["buddies"]
+        card.add_field(
+            name="🛋️ Couch buddies",
+            value=f"{discord.utils.escape_markdown(a)} & {discord.utils.escape_markdown(b)}\n{seconds / 3600:.1f} h together",
+        )
     _add_recap_fields(card, data, genres)
     return await _with_grid(card, data["top"], WRAPPED_FILENAME)
 
@@ -367,6 +376,11 @@ def announce_time() -> dtime | None:
 def _announce_text() -> str:
     command = "`/stats`" if Config.ENABLE_SLASH_COMMANDS else f"`{Config.DISCORD_COMMAND_PREFIX}stats`"
     return f"📊 **Daily watch stats** · run {command} anytime to see the latest"
+
+
+def _year_end_text() -> str:
+    command = "`/wrapped`" if Config.ENABLE_SLASH_COMMANDS else f"`{Config.DISCORD_COMMAND_PREFIX}wrapped`"
+    return f"🎆 **Happy New Year!** Here's everything we've watched so far · run {command} for your own recap"
 
 
 class StatsCommands(commands.Cog):
@@ -395,15 +409,23 @@ class StatsCommands(commands.Cog):
 
     @tasks.loop(hours=24)  # replaced by the configured time of day in cog_load
     async def _announce(self):
-        """Post the leaderboard to the watch announce channels, once there's anything on it."""
+        """Post the leaderboard to the watch announce channels, once there's anything on it.
+        On December 31 the server recap follows it."""
         if not self.stats.ladders()[0]:
             return
+        today = datetime.now(PH_TZ)
+        year_end = (today.month, today.day) == (12, 31)
         for channel_id in Config.get_announce_channel_ids():
             try:
                 channel = self.bot.get_channel(channel_id) or await self.bot.fetch_channel(channel_id)
                 # Built per channel: an attached file can only be sent once (the grid image is cached)
                 await channel.send(content=_announce_text(), **await build_stats_message(self.stats))
                 logger.info(f"Posted daily stats to channel {channel_id}")
+                if year_end:
+                    await channel.send(content=_year_end_text(), **await build_server_wrapped_message(
+                        self.stats, channel.guild.name, self.tmdb, self.genres
+                    ))
+                    logger.info(f"Posted the year-end recap to channel {channel_id}")
             except Exception:
                 # One bad channel mustn't stop the others, or end the loop
                 logger.exception(f"Daily stats post to channel {channel_id} failed")
@@ -428,16 +450,17 @@ class StatsCommands(commands.Cog):
             playlist = await asyncio.to_thread(self.vlc.get_playlist)
             leaves = playlist.findall('.//leaf') if playlist is not None else []
             item = next((leaf for leaf in leaves if leaf.get('current')), None)
+            now = datetime.now(PH_TZ)
             self.stats.record(
                 viewers,
                 stats_title_key(item),
                 int(status.findtext('time') or 0),
                 int(status.findtext('length') or 0),
                 TICK_SECONDS,
-                datetime.now(PH_TZ),
+                now,
             )
             if item is not None:
-                entry = self.stats.record_view(*view_info(item), viewers, TICK_SECONDS)
+                entry = self.stats.record_view(*view_info(item), viewers, TICK_SECONDS, now)
                 if entry:
                     entry["uri"] = item.get('uri')  # so a later poster retry can look it up
             if self.tmdb:

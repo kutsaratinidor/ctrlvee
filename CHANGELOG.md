@@ -1,3 +1,12 @@
+## 1.37.0 - 2026-12-24
+
+### Added
+- **Couch buddies**: the bot now records how long people are in the room together during playback. `/wrapped` shows who someone has watched with the most, and `/server-wrapped` the pair with the most time together. Only time from this version on is counted.
+- **Year-end recap**: on December 31 the server recap is posted to the watch announce channels right after the daily stats, at `STATS_ANNOUNCE_TIME`. Turning the daily post off turns this off too.
+
+### Changed
+- **Most watched covers every title**: the recaps used each person's last 100 titles, so older favorites dropped off. Hours per title are now kept for good, by month, in `watch_stats_titles.json`, starting from the hours already in the history.
+
 ## 1.36.0 - 2026-12-24
 
 ### Added

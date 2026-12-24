@@ -39,6 +39,12 @@ class StatsService:
         if self.history is None:
             self.history = {}
             self._seed_history()
+        # Lifetime hours per title, never trimmed: {"info": {key: name, poster, ...},
+        # "seconds": {user_id: {key: {"YYYY-MM": seconds}}}}
+        self.titles_path = f"{os.path.splitext(path)[0]}_titles.json"
+        self.titles = self._load(self.titles_path, None)
+        if self.titles is None:
+            self._seed_titles()
 
     @staticmethod
     def _load(path: str, empty):
@@ -54,18 +60,23 @@ class StatsService:
             return empty
 
     def save(self) -> None:
-        for path, data in ((self.path, self.users), (self.recent_path, self.recent), (self.history_path, self.history)):
+        for path, data in (
+            (self.path, self.users), (self.recent_path, self.recent),
+            (self.history_path, self.history), (self.titles_path, self.titles),
+        ):
             tmp_path = f"{path}.tmp"
             with open(tmp_path, "w", encoding="utf-8") as f:
                 json.dump(data, f)
             os.replace(tmp_path, path)
 
-    def record_view(self, key: str | None, name: str, episode: str | None, viewers: dict, seconds: int) -> dict | None:
+    def record_view(self, key: str | None, name: str, episode: str | None, viewers: dict, seconds: int,
+                    when: datetime | None = None) -> dict | None:
         """Note that non-excluded `viewers` ({user_id: name}) watched `key` for `seconds`.
 
         Playback with only excluded accounts (the streamer) in the room is ignored, so an
         empty room never shows up as viewed. Time is kept per viewer, so excluding someone
-        later removes their share too. Returns the entry, newest first in `self.recent`.
+        later removes their share too. `when` is the local time, for the month the seconds are
+        filed under. Returns the entry, newest first in `self.recent`.
         """
         watchers = {str(u): n for u, n in viewers.items() if str(u) not in self.excluded}
         if not key or not watchers:
@@ -82,6 +93,7 @@ class StatsService:
             viewer["name"] = viewer_name
             viewer["seconds"] += seconds
             self._add_history(user_id, entry, seconds)
+            self._add_title(user_id, entry, seconds, f"{when:%Y-%m}" if when else "")
         while len(self.recent) > RECENT_KEEP:
             # Drop the oldest title nobody really watched before any that was, so channel-hops
             # can't push viewed titles off the grid. The newest may still be counting up to it.
@@ -140,6 +152,27 @@ class StatsService:
         mine["seconds"] += seconds
         del titles[HISTORY_KEEP:]
 
+    def _seed_titles(self) -> None:
+        """First run with lifetime totals: start from the history, whose hours have no month ("")."""
+        self.titles = {"info": {}, "seconds": {}}
+        for user_id, entries in self.history.items():
+            for entry in entries:
+                if entry["seconds"]:
+                    self._add_title(user_id, entry, entry["seconds"], "")
+
+    def _add_title(self, user_id: str, entry: dict, seconds: int, month: str) -> None:
+        months = self.titles["seconds"].setdefault(user_id, {}).setdefault(entry["key"], {})
+        months[month] = months.get(month, 0) + seconds
+        self._update_info(entry["key"], entry)
+
+    def _update_info(self, key: str, entry: dict) -> None:
+        """Keep the latest details of a title, without an empty lookup wiping a poster we have."""
+        info = self.titles["info"].setdefault(key, {})
+        info.update({
+            k: entry[k] for k in ("name", "episode", "title", "url", "poster", "uri")
+            if k in entry and (entry[k] is not None or not info.get(k))
+        })
+
     def user_history(self, user_id) -> list:
         """The person's titles, newest first, that they were in the room for RECENT_MIN_SECONDS of.
         Empty for excluded accounts. A movie they finished carries "finished": True."""
@@ -153,7 +186,10 @@ class StatsService:
         ]
 
     def set_history_poster(self, user_id, key: str, card: dict) -> None:
-        """Store a TMDB card (title, url, poster) on the person's history entry for `key`."""
+        """Store a TMDB card (title, url, poster) on the person's history entry for `key`,
+        and on the title's lifetime record."""
+        if key in self.titles["info"]:
+            self._update_info(key, card)
         mine = next((h for h in self.history.get(str(user_id), []) if h["key"] == key), None)
         if mine is not None:
             mine.update(card)
@@ -201,6 +237,10 @@ class StatsService:
                 for field, slot in (("hours", str(when.hour)), ("days", when.date().isoformat())):
                     totals = user.setdefault(field, {})  # missing in files from before 1.36
                     totals[slot] = totals.get(slot, 0) + seconds
+            together = user.setdefault("with", {})
+            for other in map(str, viewers):
+                if other != str(user_id):
+                    together[other] = together.get(other, 0) + seconds
             if not title_key or length <= 0 or title_key in user["finished"]:
                 continue
             seen = user["progress"].setdefault(title_key, [])
@@ -228,22 +268,17 @@ class StatsService:
     def _recap(self, user_ids: list, top: int = 6) -> dict:
         """All-time numbers over one or more people; a title several of them saw counts once,
         while times add up per person."""
-        finished, started, hours, days, watched = set(), set(), Counter(), Counter(), {}
+        finished, started, hours, days, watched = set(), set(), Counter(), Counter(), Counter()
         for user_id in user_ids:
             done, unfinished = self._titles(user_id)
             finished |= done
             started |= unfinished
             hours.update({int(h): sec for h, sec in self.users[user_id].get("hours", {}).items()})
             days.update(self.users[user_id].get("days", {}))
-            # ponytail: from the last HISTORY_KEEP titles, and hours from before history existed are
-            # missing for finished ones; keep per-title totals in the ladder file if that matters
-            for entry in self.user_history(user_id):
-                if not entry["seconds"]:
-                    continue
-                mine = watched.setdefault(entry["key"], {**entry, "seconds": 0})
-                mine["seconds"] += entry["seconds"]
-                if entry.get("poster") and not mine.get("poster"):
-                    mine.update({k: entry[k] for k in ("title", "url", "poster") if k in entry})
+            for key, months in self.titles["seconds"].get(user_id, {}).items():
+                seconds = sum(months.values())
+                if seconds >= RECENT_MIN_SECONDS:
+                    watched[key] += seconds
         titles = finished | started
         episodes = {key for key in titles if self._key_view(key)[2]}
         return {
@@ -256,7 +291,7 @@ class StatsService:
             "hours": hours,
             "days": days,
             "streak": self._streak(days),
-            "top": sorted(watched.values(), key=lambda h: -h["seconds"])[:top],
+            "top": [{**self.titles["info"][key], "key": key, "seconds": sec} for key, sec in watched.most_common(top)],
         }
 
     @staticmethod
@@ -273,6 +308,10 @@ class StatsService:
         """How many titles both people have seen."""
         return len(set().union(*self._titles(a)) & set().union(*self._titles(b)))
 
+    def _together(self, a: str, b: str) -> int:
+        """Seconds both people were in the room during playback."""
+        return self.users[a].get("with", {}).get(b, 0)
+
     def wrapped(self, user_id) -> dict | None:
         """The numbers behind /wrapped, or None for excluded accounts and people with no watch time."""
         user_id = str(user_id)
@@ -281,11 +320,14 @@ class StatsService:
             return None
         shared = {u: self._shared(user_id, u) for u in ranked if u != user_id}
         twin = max(shared, key=shared.get, default=None)
+        buddy = max(shared, key=lambda u: self._together(user_id, u), default=None)
+        together = self._together(user_id, buddy) if buddy else 0
         return {
             **self._recap([user_id]),
             "rank": ranked.index(user_id) + 1,
             "watchers": len(ranked),
             "twin": (self.users[twin]["name"], shared[twin]) if twin and shared[twin] else None,
+            "buddy": (self.users[buddy]["name"], together) if together >= RECENT_MIN_SECONDS else None,
         }
 
     def server_wrapped(self) -> dict | None:
@@ -295,11 +337,14 @@ class StatsService:
             return None
         pairs = {(a, b): self._shared(a, b) for a, b in combinations(ranked, 2)}
         duo = max(pairs, key=pairs.get, default=None)
+        buddies = max(pairs, key=lambda p: self._together(*p), default=None)
+        together = self._together(*buddies) if buddies else 0
         return {
             **self._recap(ranked),
             "user_ids": ranked,
             "watchers": len(ranked),
             "duo": (*(self.users[u]["name"] for u in duo), pairs[duo]) if duo and pairs[duo] else None,
+            "buddies": (*(self.users[u]["name"] for u in buddies), together) if together >= RECENT_MIN_SECONDS else None,
         }
 
     def ladders(self, limit: int = 10) -> tuple[list, list]:

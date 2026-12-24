@@ -46,6 +46,8 @@ watch_stats_recent.json
 watch_stats_recent.json.corrupt
 watch_stats_history.json
 watch_stats_history.json.corrupt
+watch_stats_titles.json
+watch_stats_titles.json.corrupt
 genre_cache.json
 
 # IDE specific files

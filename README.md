@@ -491,15 +491,17 @@ Below the ladders, a Recently Watched card lists the last titles people actually
 
 `/watched` and `!watched` show that person's latest 16 titles as a poster grid (up to 4x4), like the Recently Watched card. Missing posters are looked up on TMDB when the command runs and kept; a title TMDB can't find stays a grey tile.
 
-`/wrapped` and `!wrapped` show a Spotify Wrapped-style recap of everything tracked for that person so far: watch time and rank, movies and episodes seen (5 minutes or more) and finished, top genres (movies Radarr or the genre cache knows), favorite decade, a watch twin (whoever shares the most titles with them), a playful watching style, and their 6 most-watched titles over a poster grid. Most watched comes from the last 100 titles in their history, so it can miss time from before history was kept. `STATS_EXCLUDED_USER_IDS` accounts have no recap and are never someone's twin.
+`/wrapped` and `!wrapped` show a Spotify Wrapped-style recap of everything tracked for that person so far: watch time and rank, movies and episodes seen (5 minutes or more) and finished, top genres (movies Radarr or the genre cache knows), favorite decade, a watch twin (whoever shares the most titles with them), a playful watching style, and their 6 most-watched titles over a poster grid. Most watched uses lifetime hours per title, kept by month in `watch_stats_titles.json` and never trimmed. The first start with it copies the hours in each person's history (their last 100 titles); anything older isn't recoverable. `STATS_EXCLUDED_USER_IDS` accounts have no recap and are never someone's twin.
 
 `/server-wrapped` and `!server_wrapped` show the same recap for everyone together: combined watch time, the top 3 watchers, the two people with the most titles in common, and the room's most-watched titles. Times are added up per person, so two people watching a 2-hour movie count as 4 hours; a title several people saw counts once.
 
 Both recaps also show peak hour, biggest day and longest streak (consecutive days with 5 minutes or more), all in Philippines time, so watching past midnight counts toward two days. These are recorded from 1.36.0 on, as `hours` and `days` in `watch_stats.json`; the card's footer says since when.
 
+A couch buddy is the person someone has spent the most time in the room with while something played (5 minutes or more), unlike a watch twin, who may have seen the same titles on other days. The server recap names the pair with the most time together. This is recorded from 1.37.0 on.
+
 The first start with history rebuilds it from what's already stored: the Recently Watched list (with dates and time), then each person's finished and part-watched titles from `watch_stats.json` that the list no longer holds. Those have no date, and finished ones show no hours, since their minutes aren't kept once finished. To rebuild again, stop the bot and delete `watch_stats_history.json`.
 
-So people know the board exists, the bot posts it to `WATCH_ANNOUNCE_CHANNEL_ID` once a day at `STATS_ANNOUNCE_TIME` (HH:MM, Philippines time, default `20:00`), with a reminder that `/stats` works anytime. It's a fixed time of day rather than an interval, so restarting the bot doesn't move it. Nothing is posted until someone has watch time. Set `STATS_ANNOUNCE_TIME=off` to turn it off.
+So people know the board exists, the bot posts it to `WATCH_ANNOUNCE_CHANNEL_ID` once a day at `STATS_ANNOUNCE_TIME` (HH:MM, Philippines time, default `20:00`), with a reminder that `/stats` works anytime. It's a fixed time of day rather than an interval, so restarting the bot doesn't move it. Nothing is posted until someone has watch time. On December 31 the `/server-wrapped` recap (all-time, not just that year) is posted right after it; if the bot is offline at that time, it's skipped. Set `STATS_ANNOUNCE_TIME=off` to turn both off.
 
 ### Movie and TV Requests (Slash Only)
 
