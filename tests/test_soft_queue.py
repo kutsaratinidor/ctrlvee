@@ -6,6 +6,7 @@ import asyncio
 import os
 import sys
 import tempfile
+import time
 import types
 import xml.etree.ElementTree as ET
 
@@ -161,6 +162,33 @@ async def main():
     vlc.queue_item_next("4")
     result = vlc.next()
     assert result.get("item_id") == "4" and vlc.cur == "4" and not vlc._queued_items, "stale queue entries must be skipped"
+
+    # A user stop that lands while the monitor is reading VLC must still hold the queue
+    vlc.items = {"1": "a", "2": "b", "3": "c"}
+    vlc.clear_queue_tracking()
+    vlc.cur, vlc.state = "1", "playing"
+    await ticks(cog)
+    vlc.queue_item_next("3")
+    read = vlc.get_playlist
+
+    def stop_during_read():
+        vlc.get_playlist = read
+        playlist = read()
+        vlc.stop()
+        return playlist
+    vlc.get_playlist = stop_during_read
+    await ticks(cog, 6)
+    assert vlc.state == "stopped" and vlc.queue_held and list(vlc._queued_items) == ["3"], "stop lost to a stale read"
+
+    # A slow VLC must not freeze the rest of the bot
+    status = vlc.get_status
+    vlc.get_status = lambda: time.sleep(0.5) or status()
+    polling, worst = asyncio.create_task(ticks(cog, 1)), 0
+    while not polling.done():
+        start = time.perf_counter()
+        await asyncio.sleep(0.01)
+        worst = max(worst, time.perf_counter() - start)
+    assert worst < 0.3, f"the event loop was blocked for {worst:.2f}s"
 
     print("soft queue: all checks passed")
 

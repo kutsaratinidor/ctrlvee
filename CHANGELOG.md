@@ -1,3 +1,11 @@
+## 1.40.2 - 2026-12-24
+
+### Fixed
+- **Scheduled movies no longer get lost**: if VLC doesn't respond at the scheduled time, the bot keeps trying for 15 minutes instead of deleting the schedule, and only says "is now playing" once VLC accepted it. If it still can't start, or the bot was off and is over 15 minutes late, it is skipped with a message instead of interrupting what's on.
+- **Bot no longer freezes when VLC or TMDB is slow**: the background VLC checks and Now Playing lookups don't hold up commands anymore, and a TMDB request that gets no response is dropped after 10 seconds.
+- **Missing posters are retried**: a poster that `/watched` or a recap couldn't get from TMDB is looked up again after an hour, instead of staying blank.
+- The log no longer shows the first letters of the VLC password when login fails.
+
 ## 1.40.1 - 2026-12-24
 
 ### Fixed

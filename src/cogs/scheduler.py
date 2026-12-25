@@ -73,6 +73,7 @@ def _resolve_schedule_index(entry: dict, items: list, exists=lambda uri: True):
 SCHEDULE_BACKUP_FILE = "schedule_backup.json"
 SCHEDULE_CARDS_MAX = 10  # Discord's limit on embeds per message
 SOON_SECONDS = 3600
+LATE_SECONDS = 15 * 60  # How long a schedule that can't start is retried; later than this it isn't played
 
 
 def tmdb_info(tmdb, entry) -> dict:
@@ -181,20 +182,23 @@ class Scheduler(commands.Cog):
         path = self.vlc._uri_to_path(uri)
         return bool(path) and self.vlc._file_exists_robust(path)
 
-    def _rebind_due_schedules(self, now) -> dict:
+    def _find_due(self, due: list) -> list:
+        """(schedule, 0-based index, playlist leaf) for each, the last two None when not found. Blocking."""
+        playlist = self.vlc.get_playlist()
+        items = playlist.findall('.//leaf') if playlist is not None else []
+        found = ((s, _resolve_schedule_index(s, items, self._uri_exists)) for s in due)
+        return [(s, idx, items[idx] if idx is not None else None) for s, idx in found]
+
+    async def _rebind_due_schedules(self, now) -> dict:
         """Resolve schedules due within 10 minutes; update number/uri if the item moved."""
         due = [s for s in self.scheduled if (s["dt"] - now).total_seconds() <= 600]
         if not due:
             return {}
-        playlist = self.vlc.get_playlist()
-        items = playlist.findall('.//leaf') if playlist is not None else []
         resolved, changed = {}, False
-        for s in due:
-            idx = _resolve_schedule_index(s, items, self._uri_exists)
-            resolved[id(s)] = (idx, items[idx] if idx is not None else None)
+        for s, idx, leaf in await asyncio.to_thread(self._find_due, due):
+            resolved[id(s)] = (idx, leaf)
             if idx is None:
                 continue
-            leaf = items[idx]
             if s["number"] != idx + 1 or (s.get("uri") and s["uri"] != leaf.get("uri")):
                 logger.info(f"Rebinding schedule '{s.get('title')}' #{s['number']} -> #{idx + 1} ({leaf.get('name')})")
                 s["number"] = idx + 1
@@ -203,6 +207,29 @@ class Scheduler(commands.Cog):
         if changed:
             self._save_schedule_backup()
         return resolved
+
+    async def _start(self, s: dict, leaf) -> bool:
+        """Play a due schedule's item; False when VLC didn't take the command."""
+        if s.get("tried") and leaf.get("current") is not None:
+            # VLC may have started it on the last try without answering; don't restart the movie
+            status = await asyncio.to_thread(self.vlc.get_status)
+            if status is not None and status.findtext("state") == "playing":
+                return True
+        s["tried"] = True
+        return await asyncio.to_thread(self.vlc.play_item, leaf.get("id")) is not None
+
+    def _drop(self, s: dict) -> None:
+        self.scheduled = [other for other in self.scheduled if other is not s]
+        self._save_schedule_backup()
+
+    async def _tell(self, s: dict, msg: str) -> None:
+        """Send to the announce channels and the one the schedule was made in."""
+        for cid in {*(Config.get_announce_channel_ids() or []), *([s["channel"]] if s.get("channel") else [])}:
+            try:
+                channel = self.bot.get_channel(cid) or await self.bot.fetch_channel(cid)
+                await channel.send(msg)
+            except Exception as e:
+                logger.warning(f"Schedule message to channel {cid} failed: {e}")
 
     @commands.command(name="schedule")
     @commands.has_any_role(*Config.ALLOWED_ROLES)
@@ -315,7 +342,7 @@ class Scheduler(commands.Cog):
         if not hasattr(self, 'pre_announce_sent') or self.pre_announce_sent is None:
             self.pre_announce_sent = set()
         try:
-            resolved = self._rebind_due_schedules(now)
+            resolved = await self._rebind_due_schedules(now)
         except Exception as e:
             logger.error(f"Error resolving scheduled items: {e}")
             resolved = {}
@@ -348,51 +375,31 @@ class Scheduler(commands.Cog):
                             pass
                     self.pre_announce_sent.add(pre_announce_key)
         # Run scheduled movies
-        to_run = [s for s in self.scheduled if s["dt"] <= now]
-        for s in to_run:
+        for s in [s for s in self.scheduled if s["dt"] <= now]:
             try:
                 idx, leaf = resolved.get(id(s), (None, None))
-                if leaf is not None:
-                    item_id = leaf.get('id')
-                    self.vlc.play_item(item_id)
-                    announce_ids = Config.get_announce_channel_ids()
-                    channel_ids = set(announce_ids or [])
-                    # Also notify the original scheduling channel for visibility
+                label = f"Scheduled item #{s['number']} ({s.get('title', 'Unknown')})"
+                late = (now - s["dt"]).total_seconds() > LATE_SECONDS
+                if late or leaf is None or not await self._start(s, leaf):
+                    if late:
+                        self._drop(s)
+                        logger.warning(f"{label} could not start within {LATE_SECONDS // 60} minutes; giving up")
+                        await self._tell(s, f"⚠️ {label} couldn't start on time, so it was skipped. Schedule it again to watch it.")
+                    else:
+                        logger.warning(f"{label} could not start; trying again")
+                    continue
+                # Off the list before announcing, so a restart meanwhile doesn't play it again
+                self._drop(s)
+                role_id = getattr(Config, 'WATCH_ANNOUNCE_ROLE_ID', 0)
+                mention = f'<@&{role_id}>' if role_id else ''
+                await self._tell(s, f"{mention} 🎬 {label} is now playing!".strip())
+                # Announce like a play command does. The monitor only announces on a track
+                # or state change, so a scheduled title that was already playing got none.
+                playback_cog = self.bot.get_cog('PlaybackCommands')
+                if playback_cog:
                     try:
-                        if s.get('channel'):
-                            channel_ids.add(s['channel'])
-                    except Exception:
-                        pass
-                    # Include configured announce role mention (if any)
-                    role_id = getattr(Config, 'WATCH_ANNOUNCE_ROLE_ID', 0)
-                    mention = f'<@&{role_id}>' if role_id else ''
-                    # Use .strip() so there is no leading space when mention is empty
-                    msg = f"{mention} 🎬 Scheduled item #{s['number']} ({s.get('title', 'Unknown')}) is now playing!".strip()
-                    for cid in channel_ids:
-                        channel = self.bot.get_channel(cid)
-                        if not channel:
-                            try:
-                                channel = await self.bot.fetch_channel(cid)
-                            except Exception:
-                                channel = None
-                        if channel:
-                            try:
-                                await channel.send(msg)
-                            except Exception:
-                                pass
-                    # Announce like a play command does. The monitor only announces on a track
-                    # or state change, so a scheduled title that was already playing got none.
-                    playback_cog = self.bot.get_cog('PlaybackCommands')
-                    if playback_cog:
-                        try:
-                            await playback_cog._announce_now_playing('command', leaf, idx + 1)
-                        except Exception as e:
-                            logger.error(f"Now Playing announce for schedule failed: {e}")
-                else:
-                    logger.warning(f"Scheduled item #{s['number']} ({s.get('title')}) not found in playlist; no replacement match.")
+                        await playback_cog._announce_now_playing('command', leaf, idx + 1)
+                    except Exception as e:
+                        logger.error(f"Now Playing announce for schedule failed: {e}")
             except Exception as e:
                 logger.error(f"Error running scheduled item: {e}")
-        # Remove all that have run
-        self.scheduled = [s for s in self.scheduled if s["dt"] > now]
-        if to_run:
-            self._save_schedule_backup()

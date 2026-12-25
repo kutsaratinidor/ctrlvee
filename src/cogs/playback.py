@@ -293,7 +293,7 @@ class PlaybackCommands(commands.Cog):
             # Small delay to allow VLC HTTP status to stabilize after connect
             await asyncio.sleep(0.4)
 
-            status = self.vlc.get_status()
+            status = await asyncio.to_thread(self.vlc.get_status)
             if status is None:
                 return
 
@@ -305,7 +305,7 @@ class PlaybackCommands(commands.Cog):
             # Try to resolve the current item's display name from playlist first
             name = None
             try:
-                playlist = self.vlc.get_playlist()
+                playlist = await asyncio.to_thread(self.vlc.get_playlist)
                 if playlist is not None:
                     _, current_item = self._find_current_position(playlist)
                     if current_item is not None:
@@ -448,6 +448,14 @@ class PlaybackCommands(commands.Cog):
             # Cooldown: avoid re-announcing the same item too frequently
             if self._last_now_playing_key == key and (now_ts - self._last_now_playing_ts) < self._np_cooldown:
                 return
+            # Record it before the lookup, so the monitor doesn't announce the same item meanwhile
+            self._last_now_playing_key = key
+            self._last_now_playing_ts = now_ts
+            if origin == 'command':
+                self._last_command_announce_ts = now_ts
+                self._suppress_auto_announce_until = now_ts + self._auto_suppress_seconds
+                self._last_announced_item_id = item.get('id')
+                self._last_announced_item_name = name
             # Prepare TMDB embed if possible
             tmdb_embed = None
             edition_tag = None
@@ -463,7 +471,7 @@ class PlaybackCommands(commands.Cog):
                 # Detect if there's an explicit episode marker
                 has_explicit_episode = bool(tv_episode) or bool(re.search(r"(?i)(s\d{1,2}e\d{1,2}|\d{1,2}x\d{1,2})", metadata_name))
                 
-                tmdb_embed, is_movie_embed = self.tmdb.lookup_media_embed(metadata_name, uri)
+                tmdb_embed, is_movie_embed = await asyncio.to_thread(self.tmdb.lookup_media_embed, metadata_name, uri)
             except Exception:
                 tmdb_embed = None
             if tmdb_embed:
@@ -504,7 +512,7 @@ class PlaybackCommands(commands.Cog):
                 # Commands just started playback, where VLC can briefly still report 'stopped'.
                 vlc_state = 'playing'
                 if origin != 'command':
-                    vlc_status = self.vlc.get_status()
+                    vlc_status = await asyncio.to_thread(self.vlc.get_status)
                     state_elem = vlc_status.find('state') if vlc_status is not None else None
                     if state_elem is not None and state_elem.text:
                         vlc_state = state_elem.text
@@ -521,18 +529,6 @@ class PlaybackCommands(commands.Cog):
                         self.logger.info(f"Sent unified Now Playing ({origin}) to channel {channel_id}")
                 except Exception as e:
                     self.logger.error(f"Failed to send unified Now Playing to channel {channel_id}: {e}")
-            # Record last
-            self._last_now_playing_key = key
-            self._last_now_playing_ts = now_ts
-            # Mark command suppression states
-            try:
-                self._last_command_announce_ts = now_ts if origin == 'command' else self._last_command_announce_ts
-                if origin == 'command':
-                    self._suppress_auto_announce_until = now_ts + self._auto_suppress_seconds
-                    self._last_announced_item_id = item.get('id')
-                    self._last_announced_item_name = name
-            except Exception:
-                pass
         except Exception as e:
             self.logger.error(f"_announce_now_playing error: {e}")
         
@@ -625,7 +621,7 @@ class PlaybackCommands(commands.Cog):
                         await asyncio.sleep(interval)
                         continue
                     
-                    status = self.vlc.get_status()
+                    status = await asyncio.to_thread(self.vlc.get_status)
                     if status and status.find('state').text == 'playing':
                         self.logger.info("VLC is playing, preparing periodic announcement...")
                         embed = await self.get_status_embed()
@@ -673,7 +669,7 @@ class PlaybackCommands(commands.Cog):
 
                 status = None
                 try:
-                    status = self.vlc.get_status()
+                    status = await asyncio.to_thread(self.vlc.get_status)
                 except Exception:
                     status = None
 
@@ -691,7 +687,7 @@ class PlaybackCommands(commands.Cog):
                 # Resolve current title
                 title = None
                 try:
-                    playlist = self.vlc.get_playlist()
+                    playlist = await asyncio.to_thread(self.vlc.get_playlist)
                     if playlist is not None:
                         _, current_item = self._find_current_position(playlist)
                         if current_item is not None:
@@ -1115,13 +1111,20 @@ class PlaybackCommands(commands.Cog):
             )
             await ctx.send(embed=embed)
         
+    def _poll_vlc(self):
+        """(status, playlist) from VLC, either None when it can't be read. Blocking."""
+        status = self.vlc.get_status()
+        return status, self.vlc.get_playlist() if status is not None else None
+
     async def _monitor_vlc_state(self):
         """Background task to monitor VLC state changes"""
         await self.bot.wait_until_ready()
         while not self.bot.is_closed():
             try:
-                status = self.vlc.get_status()
-                if status:
+                commands_before = self.vlc.playback_commands
+                status, playlist = await asyncio.to_thread(self._poll_vlc)
+                # A play/stop/next that ran during the read makes it out of date: skip to the next poll
+                if status and self.vlc.playback_commands == commands_before:
                     current_state = status.find('state').text
                     if current_state == 'playing':
                         self.vlc.queue_held = False  # any resume (play, next, VLC UI) releases a stop's hold on the queue
@@ -1145,7 +1148,6 @@ class PlaybackCommands(commands.Cog):
                         pass
                     
                     # Get current position and item from playlist
-                    playlist = self.vlc.get_playlist()
                     current_position = None
                     current_item = None
                     if playlist is not None:
@@ -1180,17 +1182,15 @@ class PlaybackCommands(commands.Cog):
                                         should_auto_play = True
                                         if current_state == 'paused':
                                             try:
-                                                status = self.vlc.get_status()
-                                                if status is not None:
-                                                    time_elem = status.find('time')
-                                                    length_elem = status.find('length')
-                                                    if time_elem is not None and length_elem is not None:
-                                                        current_time = int(time_elem.text)
-                                                        total_length = int(length_elem.text)
-                                                        # Only auto-play if we're within 3 seconds of the end
-                                                        if total_length > 0 and (total_length - current_time) > 3:
-                                                            should_auto_play = False
-                                                            logger.debug(f"Paused but not at end: {current_time}/{total_length}s - not auto-playing")
+                                                time_elem = status.find('time')
+                                                length_elem = status.find('length')
+                                                if time_elem is not None and length_elem is not None:
+                                                    current_time = int(time_elem.text)
+                                                    total_length = int(length_elem.text)
+                                                    # Only auto-play if we're within 3 seconds of the end
+                                                    if total_length > 0 and (total_length - current_time) > 3:
+                                                        should_auto_play = False
+                                                        logger.debug(f"Paused but not at end: {current_time}/{total_length}s - not auto-playing")
                                             except Exception as e:
                                                 logger.debug(f"Could not check time position: {e}")
                                         
@@ -1326,7 +1326,6 @@ class PlaybackCommands(commands.Cog):
                         # If we are, we can be more aggressive about checking for the next item.
                         # This helps in cases where the state change to 'stopped' is delayed.
                         try:
-                            status = self.vlc.get_status()
                             if status is not None:
                                 time_elem = status.find('time')
                                 length_elem = status.find('length')
@@ -1346,7 +1345,6 @@ class PlaybackCommands(commands.Cog):
                     # clear presence to avoid showing a stale title
                     try:
                         if current_state == 'paused' and not self.vlc.get_next_queued_item():
-                            status = self.vlc.get_status()
                             if status is not None:
                                 time_elem = status.find('time')
                                 length_elem = status.find('length')
@@ -1364,8 +1362,10 @@ class PlaybackCommands(commands.Cog):
                     # Enhanced periodic check: If we have queued items, ensure they get played
                     next_queued = self.vlc.get_next_queued_item()
                     if next_queued:
-                        # Case 1: VLC is stopped and we have queued items (unless a user stop is holding the queue)
-                        if current_state == 'stopped' and not self.vlc.queue_held:
+                        # Case 1: VLC is stopped and we have queued items (unless a user stop is holding the queue,
+                        # or someone used a playback command while we were announcing)
+                        if (current_state == 'stopped' and not self.vlc.queue_held
+                                and self.vlc.playback_commands == commands_before):
                             # Reset playback rate when VLC has stopped (file finished)
                             try:
                                 self.vlc.set_rate(1.0)
@@ -1879,13 +1879,11 @@ class PlaybackCommands(commands.Cog):
     async def get_status_embed(self):
         """Generate a rich embed for the current VLC status."""
         try:
-            status = self.vlc.get_status()
+            status, playlist = await asyncio.to_thread(self._poll_vlc)
             if not status:
                 return None
 
             state = status.find('state').text
-            
-            playlist = self.vlc.get_playlist()
             position, current_item = self._find_current_position(playlist)
             
             item_name = None
@@ -1947,37 +1945,43 @@ class PlaybackCommands(commands.Cog):
                 # Detect if there's an explicit episode marker
                 has_explicit_episode = bool(tv_episode) or bool(re.search(r"(?i)(s\d{1,2}e\d{1,2}|\d{1,2}x\d{1,2})", parse_name or metadata_name or item_name or ''))
                 
-                if has_explicit_episode and tv_title:
-                    # Has explicit episode: prefer TV
-                    tmdb_embed = self.tmdb.get_tv_metadata(tv_title, tv_season, tv_year)
-                else:
-                    # No explicit episode: try both and compare scores
-                    movie_embed = None
-                    tv_embed = None
-                    movie_score = 0.0
-                    tv_score = 0.0
-                    
-                    if clean_title:
-                        movie_embed = self.tmdb.get_movie_metadata(clean_title, year, file_path=item_uri)
-                        movie_score = getattr(self.tmdb, '_last_match_score', 0.0)
-                    
-                    if tv_title:
-                        tv_embed = self.tmdb.get_tv_metadata(tv_title, tv_season, tv_year)
-                        tv_score = getattr(self.tmdb, '_last_match_score', 0.0)
-                    
-                    # Choose the better match
-                    if tv_embed and movie_embed:
-                        tmdb_embed = tv_embed if tv_score > movie_score else movie_embed
-                        is_movie_embed = (tmdb_embed == movie_embed)
-                    elif tv_embed:
-                        tmdb_embed = tv_embed
-                    elif movie_embed:
-                        tmdb_embed = movie_embed
-                        is_movie_embed = True
+                def look_up():
+                    """(embed, is_movie) from TMDB. Blocking."""
+                    tmdb_embed, is_movie_embed = None, False
+                    if has_explicit_episode and tv_title:
+                        # Has explicit episode: prefer TV
+                        tmdb_embed = self.tmdb.get_tv_metadata(tv_title, tv_season, tv_year)
                     else:
-                        # Fallback: try generic TV lookup
+                        # No explicit episode: try both and compare scores
+                        movie_embed = None
+                        tv_embed = None
+                        movie_score = 0.0
+                        tv_score = 0.0
+                    
                         if clean_title:
-                            tmdb_embed = self.tmdb.get_tv_metadata(clean_title)
+                            movie_embed = self.tmdb.get_movie_metadata(clean_title, year, file_path=item_uri)
+                            movie_score = getattr(self.tmdb, '_last_match_score', 0.0)
+                    
+                        if tv_title:
+                            tv_embed = self.tmdb.get_tv_metadata(tv_title, tv_season, tv_year)
+                            tv_score = getattr(self.tmdb, '_last_match_score', 0.0)
+                    
+                        # Choose the better match
+                        if tv_embed and movie_embed:
+                            tmdb_embed = tv_embed if tv_score > movie_score else movie_embed
+                            is_movie_embed = (tmdb_embed == movie_embed)
+                        elif tv_embed:
+                            tmdb_embed = tv_embed
+                        elif movie_embed:
+                            tmdb_embed = movie_embed
+                            is_movie_embed = True
+                        else:
+                            # Fallback: try generic TV lookup
+                            if clean_title:
+                                tmdb_embed = self.tmdb.get_tv_metadata(clean_title)
+                    return tmdb_embed, is_movie_embed
+
+                tmdb_embed, is_movie_embed = await asyncio.to_thread(look_up)
 
             if tmdb_embed:
                 # Use the rich embed from TMDB

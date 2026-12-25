@@ -1,11 +1,26 @@
 import logging
 import os
 import re
+import threading
 import discord
 import tmdbsimple as tmdb
 from urllib.parse import unquote
 
+tmdb.REQUESTS_TIMEOUT = 10  # The library waits forever by default
+
+
 class TMDBService:
+    _scores = threading.local()
+
+    @property
+    def _last_match_score(self) -> float:
+        """Score of the last match in this thread: lookups run side by side in worker threads."""
+        return getattr(self._scores, 'value', 0.0)
+
+    @_last_match_score.setter
+    def _last_match_score(self, score: float) -> None:
+        self._scores.value = score
+
     def __init__(self, api_key=None):
         """Initialize TMDB service using config or provided API key
         

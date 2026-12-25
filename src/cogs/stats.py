@@ -12,6 +12,7 @@ from discord.ext import commands, tasks
 
 from ..config import Config
 from ..utils.media_utils import MediaUtils
+from ..services.stats_service import POSTER_RETRY_SECONDS
 from .scheduler import PH_TZ, _title_key
 
 logger = logging.getLogger(__name__)
@@ -228,8 +229,10 @@ def build_history_message(stats, user) -> dict:
 
 async def _fill_history_posters(stats, user_ids: list, entries: list, tmdb) -> None:
     """Look up missing posters for history `entries` on TMDB, and keep them in these people's histories."""
-    # ponytail: no hourly retry like the /stats grid; a title TMDB missed once stays a grey tile
-    missing = [e for e in entries if "poster" not in e] if tmdb else []
+    now = int(time.time())
+    missing = [
+        e for e in entries if not e.get("poster") and now - e.get("poster_checked", 0) >= POSTER_RETRY_SECONDS
+    ] if tmdb else []
 
     async def look_up(entry):
         # A line rebuilt from the ladder file has no uri; its episode tells TMDB it's a show
@@ -241,6 +244,7 @@ async def _fill_history_posters(stats, user_ids: list, entries: list, tmdb) -> N
             return {"poster": None}
 
     for entry, found in zip(missing, await asyncio.gather(*map(look_up, missing))):
+        found = {**found, "poster_checked": now}
         entry.update(found)
         for user_id in user_ids:
             stats.set_history_poster(user_id, entry["key"], found)

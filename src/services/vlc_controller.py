@@ -40,6 +40,7 @@ class VLCController:
         self._queued_items = {}  # item_id -> queue_info
         self._shuffle_restore_queue = []  # List of items that need shuffle restored after playing
         self.queue_held = False  # Set by stop() so the monitor doesn't auto-start the queue; cleared once VLC plays again
+        self.playback_commands = 0  # Play/stop/next commands sent so far; lets the monitor spot a status read they overtook
         self._expected_item_id = None  # Item we asked VLC to play; a track change to it is deliberate, not auto-advance
         
         # Load queue state from backup file
@@ -97,6 +98,8 @@ class VLCController:
         Returns:
             ElementTree root element of response XML or None on failure
         """
+        if command.startswith("pl_") and command != "pl_delete":
+            self.playback_commands += 1
         # Build parameters dict starting with the command
         all_params = {"command": command}
         if params:
@@ -129,7 +132,7 @@ class VLCController:
             if response.status_code == 200:
                 return ET.fromstring(response.content)
             elif response.status_code == 401:
-                self.logger.error(f"Authentication failed for {endpoint}. Using password: {self.password[:3]}...")
+                self.logger.error(f"Authentication failed for {endpoint}. Check that VLC_PASSWORD matches VLC's Lua HTTP password")
                 return None
             else:
                 self.logger.warning(f"VLC {endpoint} request failed with status {response.status_code}")

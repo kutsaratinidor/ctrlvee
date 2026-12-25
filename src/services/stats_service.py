@@ -169,7 +169,7 @@ class StatsService:
         """Keep the latest details of a title, without an empty lookup wiping a poster we have."""
         info = self.titles["info"].setdefault(key, {})
         info.update({
-            k: entry[k] for k in ("name", "episode", "title", "url", "poster", "uri")
+            k: entry[k] for k in ("name", "episode", "title", "url", "poster", "poster_checked", "uri")
             if k in entry and (entry[k] is not None or not info.get(k))
         })
 

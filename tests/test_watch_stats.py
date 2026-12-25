@@ -142,6 +142,7 @@ def main():
 
     check_recently_viewed()
     check_tick()
+    check_history_poster_retry()
     check_poster_grid()
     check_daily_announcement()
     check_history()
@@ -399,6 +400,28 @@ def check_tick():
         cog.tmdb.lookup_media_embed = mock.Mock(side_effect=RuntimeError("TMDB down"))
         ticks(1)
         assert entry("heat|1995")["poster"] is None and entry("heat|1995")["viewers"]["1"]["seconds"] == 1050
+
+
+def check_history_poster_retry():
+    """A failed /wrapped or /watched lookup is tried again after an hour, not on every use."""
+    from src.cogs.stats import _fill_history_posters
+    with tempfile.TemporaryDirectory() as tmp, mock.patch("src.cogs.stats.time.time") as clock:
+        stats = StatsService(os.path.join(tmp, "s.json"))
+        stats.record_view("heat|1995", "Heat (1995)", None, {1: "Ann"}, 600)
+        tmdb = mock.Mock()
+        tmdb.lookup_media_embed.return_value = (None, False)
+
+        def fill(now, entries):
+            clock.return_value = now
+            asyncio.run(_fill_history_posters(stats, [1], entries(), tmdb))
+            return tmdb.lookup_media_embed.call_count
+        history = lambda: stats.user_history(1)
+        recap = lambda: stats.wrapped(1)["top_movies"]
+        stats.record({1: "Ann"}, "heat|1995", 0, 7200, 600)
+        assert fill(1_000_000, history) == 1 and fill(1_000_060, history) == 1 and fill(1_000_060, recap) == 1
+        tmdb.lookup_media_embed.return_value = (_card("Heat", "https://p"), True)
+        assert fill(1_003_600, recap) == 2 and history()[0]["poster"] == recap()[0]["poster"] == "https://p"
+        assert fill(1_010_000, history) == 2  # found: never looked up again
 
 
 def check_poster_grid():
