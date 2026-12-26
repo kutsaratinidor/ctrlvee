@@ -62,10 +62,15 @@ def _resolve_schedule_index(entry: dict, items: list, exists=lambda uri: True):
     exact = next((i for i, leaf in enumerate(items) if leaf.get("uri") == uri), None)
     if exact is not None and exists(uri):
         return exact
-    want = _title_key(uri.rsplit("/", 1)[-1])
+
+    def _key(name):
+        # The episode too: "Show (2024) - S02E03" has a title key that stops at the year
+        return _title_key(name), MediaUtils.parse_tv_filename(unquote(name or ""))[1:3]
+
+    want = _key(uri.rsplit("/", 1)[-1])
     matches = [
         i for i, leaf in enumerate(items)
-        if want and i != exact and _title_key(leaf.get("name", "")) == want and exists(leaf.get("uri"))
+        if want[0] and i != exact and _key(leaf.get("name", "")) == want and exists(leaf.get("uri"))
     ]
     return matches[-1] if matches else exact
 
@@ -120,6 +125,11 @@ def schedule_card(entry: dict, now: datetime) -> discord.Embed:
         f"{lead}<t:{ts}:F> · <t:{ts}:R>",
         f"🇵🇭 {dt.astimezone(PH_TZ).strftime('%a %b %d, %I:%M %p')} PH time",
     ]
+    episodes = entry.get("episodes") or []
+    if len(episodes) > 4:
+        lines.append(f"📺 {episodes[0]} to {episodes[-1]} · {len(episodes)} episodes")
+    elif episodes:
+        lines.append(f"📺 {', '.join(episodes)}")
     duration = entry.get("duration")
     if isinstance(duration, int) and duration > 0:
         lines.append(f"⏱️ {duration // 3600}h {duration % 3600 // 60:02d}m · ends <t:{ts + duration}:t>")
@@ -217,6 +227,17 @@ class Scheduler(commands.Cog):
                 return True
         s["tried"] = True
         return await asyncio.to_thread(self.vlc.play_item, leaf.get("id")) is not None
+
+    async def _queue_rest(self, s: dict) -> str:
+        """Queue the episodes after the first of a series schedule; what to say about it."""
+        found = await asyncio.to_thread(self._find_due, [{"uri": uri, "number": 0} for uri in s["then"]])
+        items = [(leaf.get("id"), leaf.get("name")) for _, _, leaf in found if leaf is not None]
+        if items:
+            await asyncio.to_thread(self.vlc.queue_after_current, items)
+        labels = s["episodes"][1:]
+        gone = [label for label, (_, _, leaf) in zip(labels, found) if leaf is None]
+        text = f" Up next: {', '.join(label for label in labels if label not in gone)}." if items else ""
+        return text + (f" ⚠️ No longer in the playlist: {', '.join(gone)}." if gone else "")
 
     def _drop(self, s: dict) -> None:
         self.scheduled = [other for other in self.scheduled if other is not s]
@@ -390,9 +411,16 @@ class Scheduler(commands.Cog):
                     continue
                 # Off the list before announcing, so a restart meanwhile doesn't play it again
                 self._drop(s)
+                rest = ""
+                if s.get("then"):
+                    try:
+                        rest = await self._queue_rest(s)
+                    except Exception:
+                        logger.exception("Queueing the scheduled episodes failed")
+                        rest = " ⚠️ I couldn't queue the episodes after it."
                 role_id = getattr(Config, 'WATCH_ANNOUNCE_ROLE_ID', 0)
                 mention = f'<@&{role_id}>' if role_id else ''
-                await self._tell(s, f"{mention} 🎬 {label} is now playing!".strip())
+                await self._tell(s, f"{mention} 🎬 {label} is now playing!{rest}".strip())
                 # Announce like a play command does. The monitor only announces on a track
                 # or state change, so a scheduled title that was already playing got none.
                 playback_cog = self.bot.get_cog('PlaybackCommands')

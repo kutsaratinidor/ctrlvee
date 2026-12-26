@@ -455,13 +455,16 @@ A track set during an episode (`/audio set`, `/subtitles set`, or the commands a
 
 Scheduling commands need an allowed role, but you don't need to be in the voice room.
 
-- `!schedule <number> <YYYY-MM-DD> <HH:MM>`
+- `/schedule add` — start typing a movie or series name and pick it from the suggestions, then choose the day, hour and minute (Philippines time) from dropdowns. A series also asks for the first episode and how many in a row: the first plays at the scheduled time and the rest go to the front of the queue, so they play in order even with shuffle on. Series with over 25 episodes take a typed episode such as `S02E14`. The reply has an Undo button for 10 minutes.
+- `/schedule list`
+- `/schedule remove` — pick one or more schedules from a dropdown
+- `!schedule <number> <YYYY-MM-DD> <HH:MM>` — any date and minute; the dropdowns cover today and the next 24 days, in 5-minute steps
 - `!schedules`
 - `!unschedule <number>`
 
 If VLC doesn't respond at the scheduled time, the bot keeps trying for 15 minutes. After that, or if the bot was off and comes back more than 15 minutes late, it skips the item and says so in the announce channels and the channel it was scheduled from.
 
-`!schedules` / `/schedule list` show one card per schedule, soonest first (up to 10): TMDB poster, title linked to TMDB, rating and genres, start time in your own timezone and in PH time, runtime and end time, and who scheduled it. The colour shows how soon it starts: orange within the hour, green later today, blurple after that. TMDB details are looked up the first time a schedule is listed and kept with the schedule.
+`!schedules` / `/schedule list` show one card per schedule, soonest first (up to 10): TMDB poster, title linked to TMDB, rating and genres, start time in your own timezone and in PH time, runtime and end time, and who scheduled it. A series also shows its episodes (`S01E03 to S01E12 · 10 episodes`), with the runtime and end time of all of them together. The colour shows how soon it starts: orange within the hour, green later today, blurple after that. TMDB details are looked up the first time a schedule is listed and kept with the schedule.
 
 ### Info / Utility
 

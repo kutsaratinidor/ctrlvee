@@ -164,6 +164,23 @@ async def main():
     result = vlc.next()
     assert result.get("item_id") == "4" and vlc.cur == "4" and not vlc._queued_items, "stale queue entries must be skipped"
 
+    # A scheduled binge goes ahead of what was queued; only the queue's last item brings shuffle back
+    vlc.items = {"1": "a", "2": "b", "3": "c", "4": "d", "5": "e"}
+    vlc.cur, vlc.state, vlc.random = "1", "playing", True
+    vlc.clear_queue_tracking()
+    vlc.queue_item_next("5")
+    vlc.play_item("2")
+    vlc.queue_after_current([("4", "d"), ("3", "c")])
+    assert not vlc.random and [vlc._queued_items[i]["restore_shuffle"] for i in ("4", "3", "5")] == [False, False, True]
+    order = []
+    for _ in range(4):
+        await ticks(cog)
+        order.append(vlc.cur)
+        assert vlc.random is (len(order) == 4), "shuffle must stay off until the last queued item starts"
+        vlc.advance()
+    assert order == ["2", "4", "3", "5"], order
+    vlc.random = False
+
     # A user stop that lands while the monitor is reading VLC must still hold the queue
     vlc.items = {"1": "a", "2": "b", "3": "c"}
     vlc.clear_queue_tracking()

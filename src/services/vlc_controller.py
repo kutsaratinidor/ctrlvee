@@ -1,6 +1,7 @@
 from typing import Optional, Dict, Any
 import os
 import json
+import time
 from datetime import timedelta
 import xml.etree.ElementTree as ET
 import requests
@@ -1095,6 +1096,25 @@ class VLCController:
             self.logger.error(f"Error soft-queuing item: {e}")
             return {"success": False, "error": str(e)}
     
+    def queue_after_current(self, items: list) -> None:
+        """Put playlist items ((id, name), in order) at the front of the soft queue, turning shuffle
+        off until the queue's last item like queue_item_next does."""
+        shuffle_on = self.get_shuffle_state()
+        if shuffle_on and not self._queued_items:
+            self.toggle_shuffle()
+        waiting = sorted(self._queued_items.values(), key=lambda q: q.get("queue_order", 0))
+        restore = shuffle_on if not waiting else any(q.get("restore_shuffle") for q in waiting)
+        new_ids = {item_id for item_id, _ in items}
+        queue = [
+            {"item_id": item_id, "item_name": name, "shuffle_was_on": shuffle_on,
+             "queued_at_time": time.time(), "queue_type": "soft"} for item_id, name in items
+        ] + [q for q in waiting if q["item_id"] not in new_ids]
+        self._queued_items = {
+            q["item_id"]: {**q, "queue_order": n, "restore_shuffle": restore and n == len(queue)}
+            for n, q in enumerate(queue, 1)
+        }
+        self._save_queue_backup()
+
     def restore_shuffle_if_needed(self, was_shuffle_on):
         """
         Restore shuffle mode if it was previously enabled
@@ -1201,8 +1221,10 @@ class VLCController:
         deliberate = current_item_id == self._expected_item_id
         self._expected_item_id = None
 
-        if current_item_id in self._queued_items:
-            # A queued item is now playing (reached naturally or picked directly): it's no longer pending
+        head = self.get_next_queued_item()
+        if current_item_id in self._queued_items and (deliberate or str(head["item_id"]) == current_item_id):
+            # A queued item is now playing (its turn, or picked directly): it's no longer pending.
+            # VLC advancing by itself to one further down the queue doesn't count, or it would skip the line
             item_name = self._queued_items[current_item_id].get("item_name", "Unknown")
             self.logger.info(f"Soft-queued item now playing: {item_name} (ID: {current_item_id})")
             self._remove_from_queue(current_item_id)

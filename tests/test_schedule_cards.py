@@ -46,6 +46,13 @@ def main():
     assert card.color == discord.Color.green() and "Today" in card.description
     assert sch.schedule_card(tomorrow, now).color == discord.Color.blurple()
 
+    # A series says which episodes, and its runtime covers all of them
+    binge = dict(tomorrow, episodes=["S01E03", "S01E04"], duration=7200)
+    text = sch.schedule_card(binge, now).description
+    assert "📺 S01E03, S01E04" in text and "⏱️ 2h 00m · ends" in text
+    binge["episodes"] = [f"S01E{n:02d}" for n in range(3, 13)]
+    assert "📺 S01E03 to S01E12 · 10 episodes" in sch.schedule_card(binge, now).description
+
     # Lookup errors and no match: {} so the list still shows, without a poster
     tmdb.lookup_media_embed.side_effect = RuntimeError("timeout")
     assert sch.tmdb_info(tmdb, tomorrow) == {}

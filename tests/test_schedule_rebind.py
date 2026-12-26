@@ -44,6 +44,12 @@ def main():
     gone.add(upgrade.get("uri"))
     assert _resolve_schedule_index(entry, [old, upgrade], exists) == 0
 
+    # A year before the episode must not make another episode of the show match
+    gone_ep = {"number": 1, "title": "Show", "uri": _leaf("Show (2024) - S02E03 720p.mkv").get("uri")}
+    e3, e4 = _leaf("Show (2024) - S02E03 1080p.mkv"), _leaf("Show (2024) - S02E04 1080p.mkv")
+    assert _resolve_schedule_index(gone_ep, [e3, e4]) == 0
+    assert _resolve_schedule_index(gone_ep, [e4]) is None
+
     # Legacy entry without uri still uses the number
     assert _resolve_schedule_index({"number": 2, "title": "Alien"}, [old, other]) == 1
     assert _resolve_schedule_index({"number": 5, "title": "Alien"}, [old, other]) is None

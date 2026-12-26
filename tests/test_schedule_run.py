@@ -78,6 +78,18 @@ async def main():
     await tick(cog)
     assert len(cog.scheduled) == 1 and not sent and not played
 
+    # A series: the first plays, the others still in the playlist are queued in order
+    cog, vlc, sent, played = _cog()
+    uris = [f"file:///tv/Show%20S01E0{n}.mkv" for n in (1, 2, 3, 4)]
+    vlc.playlist = ET.fromstring("<node>" + "".join(
+        f'<leaf id="{n}" name="Show S01E0{n}.mkv" uri="{uris[n - 1]}"/>' for n in (3, 1, 2)) + "</node>")
+    vlc.answers, queued = True, []
+    vlc.queue_after_current = queued.extend
+    cog.scheduled[0].update(title="Show S01E01", uri=uris[0], then=uris[1:], episodes=["S01E01", "S01E02", "S01E03", "S01E04"])
+    await tick(cog)
+    assert played == ["1"] and queued == [("2", "Show S01E02.mkv"), ("3", "Show S01E03.mkv")]
+    assert "Up next: S01E02, S01E03." in sent[0] and "No longer in the playlist: S01E04." in sent[0], sent
+
     print("schedule run: all checks passed")
 
 

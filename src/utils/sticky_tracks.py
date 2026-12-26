@@ -9,22 +9,32 @@ OFF = "off"  # A subtitle choice of no subtitles
 
 # "Show - 05", "Show - 05v2", "Show E05", "Show Episode 5", "Show S21E1084": anime numbering
 # that parse_tv_filename doesn't read as an episode
-_EPISODE = re.compile(r"(?i)^(.+?)\s*(?:\s-\s*|\bS\d{1,2}\s*E|\bE(?:p(?:isode)?)?[\s.]*)\d{1,4}(?:v\d)?\b(?!p)")
+_EPISODE = re.compile(r"(?i)^(?P<title>.+?)\s*(?:\s-\s*|\bS(?P<season>\d{1,2})\s*E|\bE(?:p(?:isode)?)?[\s.]*)(?P<episode>\d{1,4})(?:v\d)?\b(?!p)")
 # Tracks that share a language with the real one but aren't a substitute for it
 _PARTIAL = re.compile(r"(?i)\b(signs?|songs?|forced|commentary|s&s)\b")
 
 
-def show_key(raw: str | None) -> str | None:
-    """The series a playlist uri or name belongs to; None for movies, whose tracks aren't kept."""
+def parse_episode(raw: str | None) -> tuple | None:
+    """(series, season or None, episode, year or None) from a playlist uri or name; None for movies."""
     base = os.path.basename(unquote(raw or ""))
-    title, _, episode, _ = MediaUtils.parse_tv_filename(base)
+    title, season, episode, year = MediaUtils.parse_tv_filename(base)
     if not episode:
         name = re.sub(r"[._]", " ", MediaUtils._strip_brackets(base)).strip()
         numbered = _EPISODE.match(name)
         if not numbered:
             return None
-        title = re.sub(r"\((?:19|20)\d{2}\)", "", numbered.group(1))
-    return re.sub(r"\W+", " ", (title or "").lower()).strip() or None
+        year = re.search(r"\((19\d{2}|20\d{2})\)", numbered["title"])
+        title = re.sub(r"\((?:19|20)\d{2}\)", "", numbered["title"])
+        season, episode = numbered["season"] and int(numbered["season"]), int(numbered["episode"])
+        year = int(year[1]) if year else None
+    title = " ".join((title or "").split())
+    return (title, season, episode, year) if title else None
+
+
+def show_key(raw: str | None) -> str | None:
+    """The series a playlist uri or name belongs to; None for movies, whose tracks aren't kept."""
+    found = parse_episode(raw)
+    return re.sub(r"\W+", " ", found[0].lower()).strip() or None if found else None
 
 
 def remember(track: dict, tracks: list) -> dict:

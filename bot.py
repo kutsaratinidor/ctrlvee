@@ -461,7 +461,8 @@ _autosave_stop = threading.Event()
 # Import cogs
 from src.cogs.playback import PlaybackCommands
 from src.cogs.playlist import PlaylistCommands, PlaylistView, SearchResultsView
-from src.cogs.scheduler import Scheduler, PH_TZ, embed_info, format_schedule_time
+from src.cogs.scheduler import Scheduler, PH_TZ, embed_info
+from src.cogs.schedule_form import RemoveView, ScheduleForm, playlist_titles, search_titles
 from src.cogs.watch import WatchCommands, _write_env_watch_folders, build_watch_remove_picker
 from src.cogs.stats import (
     PERIOD_CHOICES, PERIOD_ERROR, StatsCommands, build_history_message, build_server_wrapped_message,
@@ -3821,78 +3822,32 @@ async def audio_set(interaction: discord.Interaction, track: app_commands.Range[
     )
 
 
-@schedule_group.command(name="add", description="Schedule playlist item playback")
-@app_commands.describe(number="Playlist item number", date="YYYY-MM-DD", time_24h="HH:MM (24h)")
-async def schedule_add(
-    interaction: discord.Interaction,
-    number: app_commands.Range[int, 1, 99999],
-    date: str,
-    time_24h: str,
-):
+@schedule_group.command(name="add", description="Schedule a movie or series: type its name, then pick the day and time")
+@app_commands.describe(title="Start typing the movie or series name, then pick it from the list")
+async def schedule_add(interaction: discord.Interaction, title: str):
     if not await _check_allowed_roles_for_interaction(interaction):
         return
     scheduler_cog = bot.get_cog("Scheduler")
     if not scheduler_cog:
-        await interaction.response.send_message("Scheduler is unavailable.")
+        await interaction.response.send_message("Scheduler is unavailable.", ephemeral=True)
         return
-
-    try:
-        dt = datetime.strptime(f"{date} {time_24h}", "%Y-%m-%d %H:%M").replace(tzinfo=PH_TZ)
-    except Exception:
-        await interaction.response.send_message("Invalid date/time format. Use YYYY-MM-DD and HH:MM.")
+    titles = await playlist_titles(scheduler_cog)
+    if titles is None:
+        await interaction.response.send_message("Could not access VLC playlist.", ephemeral=True)
         return
-
-    now = datetime.now(PH_TZ)
-    if dt <= now:
-        await interaction.response.send_message("Scheduled time must be in the future (PH time).")
+    found = search_titles(titles, title)
+    if len(found) != 1:
+        problem = f"{len(found)} titles match that." if found else "Nothing in the playlist matches that."
+        await interaction.response.send_message(f"{problem} Pick one from the list that shows while you type.", ephemeral=True)
         return
+    await interaction.response.send_modal(ScheduleForm(scheduler_cog, found[0]))
 
-    for s in scheduler_cog.scheduled:
-        if s["number"] == number and abs((s["dt"] - dt).total_seconds()) < 60:
-            await interaction.response.send_message(
-                f"Item #{number} is already scheduled at {format_schedule_time(s['dt'])}.",
-            )
-            return
 
-    playlist = vlc.get_playlist()
-    items = playlist.findall('.//leaf') if playlist is not None else []
-    idx = number - 1
-    if not (0 <= idx < len(items)):
-        await interaction.response.send_message(
-            f"Item number {number} is out of bounds. Playlist has {len(items)} item(s).",
-        )
-        return
-
-    filename = items[idx].get('name', 'Unknown')
-    title = MediaUtils.clean_movie_title(filename)
-    item_uri = items[idx].get('uri')
-    duration = MediaUtils.get_media_duration(items[idx])
-    entry = {
-        "number": number,
-        "title": title,
-        "uri": item_uri,
-        "dt": dt,
-        "user": interaction.user.id,
-        "channel": interaction.channel_id,
-        "duration": duration,
-    }
-    scheduler_cog.scheduled.append(entry)
-    scheduler_cog._save_schedule_backup()
-
-    if duration == 'Loading...':
-        dur_str = 'Loading...'
-    elif duration:
-        dur_str = MediaUtils.format_time(duration)
-    else:
-        dur_str = 'Unknown'
-
-    embed = discord.Embed(title="Scheduled", color=discord.Color.green())
-    embed.add_field(name="Number", value=f"#{number}", inline=True)
-    embed.add_field(name="Title", value=title, inline=True)
-    embed.add_field(name="Scheduled For", value=format_schedule_time(dt), inline=False)
-    embed.add_field(name="Duration", value=dur_str, inline=True)
-    embed.add_field(name="Scheduled By", value=interaction.user.mention, inline=True)
-    await interaction.response.send_message(embed=embed)
+@schedule_add.autocomplete("title")
+async def _schedule_title_autocomplete(interaction: discord.Interaction, current: str):
+    scheduler_cog = bot.get_cog("Scheduler")
+    titles = await playlist_titles(scheduler_cog) if scheduler_cog else None
+    return [app_commands.Choice(name=t["label"], value=t["id"]) for t in search_titles(titles or [], current)[:25]]
 
 
 @schedule_group.command(name="list", description="List upcoming schedules")
@@ -3908,25 +3863,18 @@ async def schedule_list(interaction: discord.Interaction):
     await _reply(interaction, **await scheduler_cog.schedule_list_message())
 
 
-@schedule_group.command(name="remove", description="Remove all schedules for a playlist number")
-@app_commands.describe(number="Playlist item number")
-async def schedule_remove(interaction: discord.Interaction, number: app_commands.Range[int, 1, 99999]):
+@schedule_group.command(name="remove", description="Pick schedules to remove")
+async def schedule_remove(interaction: discord.Interaction):
     if not await _check_allowed_roles_for_interaction(interaction):
         return
     scheduler_cog = bot.get_cog("Scheduler")
     if not scheduler_cog:
-        await interaction.response.send_message("Scheduler is unavailable.")
+        await interaction.response.send_message("Scheduler is unavailable.", ephemeral=True)
         return
-
-    before = len(scheduler_cog.scheduled)
-    scheduler_cog.scheduled = [s for s in scheduler_cog.scheduled if s["number"] != number]
-    scheduler_cog._save_schedule_backup()
-    after = len(scheduler_cog.scheduled)
-
-    if before == after:
-        await interaction.response.send_message(f"No schedules found for item #{number}.")
-    else:
-        await interaction.response.send_message(f"Removed all schedules for item #{number}.")
+    if not scheduler_cog.scheduled:
+        await interaction.response.send_message("Nothing scheduled.", ephemeral=True)
+        return
+    await interaction.response.send_message(view=RemoveView(scheduler_cog), ephemeral=True)
 
 
 @watch_group.command(name="add", description="Add a watch folder")

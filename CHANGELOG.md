@@ -1,3 +1,16 @@
+## 1.42.0 - 2026-12-26
+
+### Added
+- **Series scheduling**: `/schedule add` can schedule several episodes in a row. The first plays at the scheduled time and the rest go to the front of the queue, in order even with shuffle on.
+
+### Changed
+- **Scheduling without numbers or typed dates**: `/schedule add` finds a movie or series by name as you type, then opens a form with dropdowns for the day (up to 24 days ahead), hour and minute in Philippines time. The reply is the poster card with an Undo button. `!schedule` still takes a playlist number and any date.
+- `/schedule remove` shows a dropdown of what's scheduled instead of asking for a number.
+
+### Fixed
+- A scheduled episode whose file was replaced could start a different episode when the filename has a year before the episode, like `Show (2024) - S02E03`.
+- Queued items could play out of order when VLC moved on by itself to one that was queued but not next.
+
 ## 1.41.0 - 2026-12-26
 
 ### Added
