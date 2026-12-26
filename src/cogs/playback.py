@@ -9,10 +9,18 @@ import xml.etree.ElementTree as ET
 from urllib.parse import unquote, urlparse
 from ..utils.media_utils import MediaUtils
 from ..config import Config
+from ..utils import sticky_tracks
 from ..utils.command_utils import format_cmd_inline
 from .scheduler import tmdb_info
 
 QUEUE_CARDS_MAX = 10  # Discord's limit on embeds per message
+STICKY_IDLE_SECONDS = 600  # Nobody watching for this long ends a binge
+STICKY_APPLY_SECONDS = 15  # How long to wait for VLC to list a new episode's tracks
+
+
+def _track_value(track: dict):
+    """What VLC's audio_track and subtitle_track commands take for a track."""
+    return track['stream_index'] if track.get('stream_index') is not None else track.get('id')
 
 
 def queue_card(row: dict, position: int, now_ts: float) -> discord.Embed:
@@ -199,6 +207,12 @@ class PlaybackCommands(commands.Cog):
         self.selected_subtitle_stream_index = None
         # Track selected audio stream for consistent UI when VLC selection flags are missing
         self.selected_audio_stream_index = None
+        # Audio and subtitle choices per series, repeated on its next episodes (memory only)
+        self._sticky = {}  # {series: {'audio': choice, 'subtitle': choice}}
+        self._show = None  # series of the current item, None for a movie
+        self._tracks_item = None  # item id whose tracks were last looked at
+        self._tracks_until = None  # still to be set on this item, waiting for its tracks until then
+        self._unwatched_since = None
         self._initial_scan_pending = True # Guard for startup presence
 
     def _filename_from_uri(self, uri: str | None) -> str | None:
@@ -1111,6 +1125,85 @@ class PlaybackCommands(commands.Cog):
             )
             await ctx.send(embed=embed)
         
+    def _viewers_present(self, state: str) -> bool:
+        """Someone is watching: in the voice room, or without one configured, VLC isn't stopped."""
+        channel = self.bot.get_channel(Config.VOICE_JOIN_CHANNEL_ID)
+        if not isinstance(channel, discord.VoiceChannel):
+            return state != 'stopped'
+        return any(not m.bot and m.id not in Config.STATS_EXCLUDED_USER_IDS for m in channel.members)
+
+    def keep_track(self, kind: str, track, tracks: list) -> str:
+        """Remember an audio or subtitle choice ('audio'/'subtitle'; `track` is one of `tracks`, or
+        sticky_tracks.OFF) for the series that's playing. Returns a sentence for the reply, or ""."""
+        if not self._show:
+            return ""
+        self._sticky.setdefault(self._show, {})[kind] = (
+            track if track == sticky_tracks.OFF else sticky_tracks.remember(track, tracks)
+        )
+        return "\nThe next episodes will use it too, while people keep watching."
+
+    async def cycle_subtitle(self, step: int) -> tuple[bool, str]:
+        """Move `step` places through off and the subtitle tracks, and keep the result for the
+        series: (worked, reply). VLC 3 has no relative step, so the track is picked here."""
+        tracks = await asyncio.to_thread(self.vlc.get_subtitle_tracks)
+        if not tracks:
+            return False, "No subtitle tracks found for the current video."
+        # VLC doesn't say which track it shows; until one is picked here, count from off
+        values = [-1] + [_track_value(t) for t in tracks]
+        current = self.selected_subtitle_stream_index
+        spot = ((values.index(current) if current in values else 0) + step) % len(values)
+        if not await asyncio.to_thread(self.vlc.set_subtitle_track, values[spot]):
+            return False, "Could not change the subtitle track."
+        if spot == 0:
+            self.selected_subtitle_stream_index = None
+            return True, "Subtitles off." + self.keep_track('subtitle', sticky_tracks.OFF, tracks)
+        self.selected_subtitle_stream_index = values[spot]
+        track = tracks[spot - 1]
+        return True, f"Selected subtitle {spot} of {len(tracks)}: {track['name']}" + self.keep_track('subtitle', track, tracks)
+
+    async def _apply_kept_tracks(self, status, state: str, item) -> None:
+        """Each poll: put a series' chosen audio and subtitles on its next episode, and drop every
+        choice once nobody has been watching for STICKY_IDLE_SECONDS."""
+        now = time.monotonic()
+        if self._viewers_present(state):
+            self._unwatched_since = None
+        elif self._unwatched_since is None:
+            self._unwatched_since = now
+        elif self._sticky and now - self._unwatched_since >= STICKY_IDLE_SECONDS:
+            logger.info("Nobody is watching anymore; dropped the kept audio and subtitle choices")
+            self._sticky.clear()
+
+        if state == 'stopped' or item is None:
+            self._tracks_item = None  # playing it again starts on VLC's default tracks
+            return
+        if item.get('id') != self._tracks_item:
+            self._tracks_item = item.get('id')
+            self._show = sticky_tracks.show_key(item.get('uri') or item.get('name'))
+            self.selected_audio_stream_index = self.selected_subtitle_stream_index = None
+            self._tracks_until = now + STICKY_APPLY_SECONDS
+            return
+        # VLC only takes a track once the file is really running
+        if self._tracks_until is None or state != 'playing' or int(status.findtext('time') or 0) < 1:
+            return
+        kept = dict(self._sticky.get(self._show, {}))
+        audio, subtitles = self.vlc.get_audio_tracks(status), self.vlc.get_subtitle_tracks(status)
+        if kept and not audio and now < self._tracks_until:
+            return  # tracks not listed yet
+        self._tracks_until = None
+        for kind, tracks in (('audio', audio), ('subtitle', subtitles)):
+            choice = kept.get(kind)
+            if choice is None:
+                continue
+            track = None if choice == sticky_tracks.OFF else sticky_tracks.match(choice, tracks or [])
+            if track is None and choice != sticky_tracks.OFF:
+                logger.info(f"No {kind} track like '{choice['name']}' in this episode of '{self._show}'; leaving VLC's default")
+                continue
+            value = -1 if track is None else _track_value(track)
+            send = self.vlc.set_audio_track if kind == 'audio' else self.vlc.set_subtitle_track
+            if value is not None and await asyncio.to_thread(send, value):
+                setattr(self, f'selected_{kind}_stream_index', None if track is None else value)
+                logger.info(f"Kept {kind} for '{self._show}': {track['name'] if track else 'off'}")
+
     def _poll_vlc(self):
         """(status, playlist) from VLC, either None when it can't be read. Blocking."""
         status = self.vlc.get_status()
@@ -1153,6 +1246,11 @@ class PlaybackCommands(commands.Cog):
                     if playlist is not None:
                         current_position, current_item = self._find_current_position(playlist)
                     
+                    try:
+                        await self._apply_kept_tracks(status, current_state, current_item)
+                    except Exception:
+                        logger.exception("Keeping audio and subtitles failed")
+
                     # Check for state changes
                     if self.last_known_state is not None:
                         state_changed = current_state != self.last_known_state
@@ -1447,59 +1545,23 @@ class PlaybackCommands(commands.Cog):
             logger.error(f"Failed to get playback speed: {e}")
             await ctx.send(f"Error reading playback speed: {e}")
 
+    async def _send_cycled_subtitle(self, ctx, step: int):
+        ok, message = await self.cycle_subtitle(step)
+        await ctx.send(embed=discord.Embed(
+            title="💬 Subtitles", description=message, color=discord.Color.green() if ok else discord.Color.orange()
+        ))
+
     @commands.command(name='sub_next', aliases=['subn','sub+','subnext'])
     @commands.has_any_role(*Config.ALLOWED_ROLES)
     async def subtitle_next(self, ctx):
-        """Cycle to the next subtitle track in VLC (if supported)."""
-        try:
-            ok = self.vlc.subtitle_next()
-            if ok:
-                embed = discord.Embed(
-                    title="💬 Subtitles",
-                    description="Switched to the next subtitle track.",
-                    color=discord.Color.green()
-                )
-                await ctx.send(embed=embed)
-            else:
-                embed = discord.Embed(
-                    title="💬 Subtitles",
-                    description=(
-                        "Could not cycle subtitle track. Ensure VLC's HTTP interface supports "
-                        "relative subtitle changes (subtitle_track +1)."
-                    ),
-                    color=discord.Color.orange()
-                )
-                await ctx.send(embed=embed)
-        except Exception as e:
-            logger.error(f"subtitle_next error: {e}")
-            await ctx.send(f"Error cycling subtitles: {e}")
+        """Switch to the next subtitle track; after the last one, off."""
+        await self._send_cycled_subtitle(ctx, 1)
 
     @commands.command(name='sub_prev', aliases=['subp','sub-','subprev'])
     @commands.has_any_role(*Config.ALLOWED_ROLES)
     async def subtitle_prev(self, ctx):
-        """Cycle to the previous subtitle track in VLC (if supported)."""
-        try:
-            ok = self.vlc.subtitle_prev()
-            if ok:
-                embed = discord.Embed(
-                    title="💬 Subtitles",
-                    description="Switched to the previous subtitle track.",
-                    color=discord.Color.green()
-                )
-                await ctx.send(embed=embed)
-            else:
-                embed = discord.Embed(
-                    title="💬 Subtitles",
-                    description=(
-                        "Could not cycle subtitle track. Ensure VLC's HTTP interface supports "
-                        "relative subtitle changes (subtitle_track -1)."
-                    ),
-                    color=discord.Color.orange()
-                )
-                await ctx.send(embed=embed)
-        except Exception as e:
-            logger.error(f"subtitle_prev error: {e}")
-            await ctx.send(f"Error cycling subtitles: {e}")
+        """Switch to the previous subtitle track; before the first one, off."""
+        await self._send_cycled_subtitle(ctx, -1)
 
     @commands.command(name='sub_list', aliases=['subs','slist'])
     @commands.has_any_role(*Config.ALLOWED_ROLES)
@@ -1609,7 +1671,7 @@ class PlaybackCommands(commands.Cog):
                 self.selected_subtitle_stream_index = None
                 embed = discord.Embed(
                     title="💬 Subtitles",
-                    description="Subtitles disabled.",
+                    description="Subtitles disabled." + self.keep_track('subtitle', sticky_tracks.OFF, tracks),
                     color=discord.Color.green()
                 )
                 await ctx.send(embed=embed)
@@ -1706,6 +1768,7 @@ class PlaybackCommands(commands.Cog):
                 desc = f"Set subtitle to {fallback_pos}: {fallback_name or 'Unknown'}"
             else:
                 desc = f"Selected subtitle {selected_pos}: {selected_name or 'Unknown'}"
+            desc += self.keep_track('subtitle', selected_track, tracks)
 
             embed = discord.Embed(
                 title="💬 Subtitles",
@@ -1858,7 +1921,7 @@ class PlaybackCommands(commands.Cog):
             fallback_pos = selected_track.get('index') if selected_track else pos_index
             embed = discord.Embed(
                 title="🔊 Audio",
-                description=f"Selected audio {fallback_pos}: {fallback_name or 'Unknown'}",
+                description=f"Selected audio {fallback_pos}: {fallback_name or 'Unknown'}" + self.keep_track('audio', selected_track, tracks),
                 color=discord.Color.green()
             )
             await ctx.send(embed=embed)

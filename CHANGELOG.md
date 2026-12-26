@@ -1,3 +1,14 @@
+## 1.41.0 - 2026-12-26
+
+### Added
+- **Audio and subtitles stick during a binge**: set them once with `/audio set` and `/subtitles set` (or `!audio_set` / `!sub_set`) and the next episodes of that series use the same ones, including subtitles off. They are matched by language and description, so it works when another release orders its tracks differently, and signs-only subtitles never replace full ones. Choices are dropped once nobody has been watching for 10 minutes, or when the bot restarts.
+
+### Changed
+- `/subtitles list` and `/audio list` no longer mark the track picked for the previous video as the current one.
+
+### Fixed
+- **Next and previous subtitle work**: `/subtitles next` did nothing and `/subtitles previous` turned subtitles off, because VLC 3 can't step through tracks. The bot now picks the track itself, says which one it is, and passes through "off" after the last one.
+
 ## 1.40.2 - 2026-12-24
 
 ### Fixed

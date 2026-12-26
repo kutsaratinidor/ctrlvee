@@ -442,6 +442,8 @@ Prefix shown as `!` below; replace with your configured `DISCORD_COMMAND_PREFIX`
 - `!audio_list`
 - `!audio_set <number>`
 
+A track set during an episode (`/audio set`, `/subtitles set`, or the commands above) is **kept for the series**: its next episodes switch to the same audio and subtitles about a second or two after they start, and "off" is kept too. This is matched by language and description rather than track number, so it survives a change of release; if nothing fits, VLC's default stays. It works for `S01E05` and anime-style `Show - 05` names, not for movies. Other shows or a movie in between don't clear it. Choices live in memory only and are dropped once nobody (bots and `STATS_EXCLUDED_USER_IDS` don't count) has been in the voice room for 10 minutes, or when the bot restarts. Without `VOICE_JOIN_CHANNEL_ID`, that's 10 minutes of VLC being stopped. `!sub_next` / `!sub_prev` go through the tracks and off, and the result is kept the same way.
+
 ### Queue
 
 - `!queue_next <number>`

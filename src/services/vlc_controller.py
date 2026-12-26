@@ -613,10 +613,7 @@ class VLCController:
     # Subtitle track management
     # ==========================
     def set_subtitle_track(self, value: int | str) -> bool:
-        """Set VLC subtitle track by absolute id or relative step.
-
-        Accepts either an integer track id (e.g., 0, 1, 2, ...), or a relative
-        step string like "+1" or "-1" to cycle to next/previous when supported by VLC.
+        """Set VLC subtitle track by absolute id (e.g., 0, 1, 2, ...); -1 turns subtitles off.
 
         Returns True if the command was acknowledged by VLC.
         """
@@ -632,14 +629,6 @@ class VLCController:
         except Exception as e:
             self.logger.error(f"Error setting VLC subtitle track to {value}: {e}")
             return False
-
-    def subtitle_next(self) -> bool:
-        """Cycle to next subtitle track, if supported by VLC."""
-        return self.set_subtitle_track("+1")
-
-    def subtitle_prev(self) -> bool:
-        """Cycle to previous subtitle track, if supported by VLC."""
-        return self.set_subtitle_track("-1")
 
     # =======================
     # Audio track management
@@ -665,16 +654,17 @@ class VLCController:
             self.logger.error(f"Error setting VLC audio track to {value}: {e}")
             return False
 
-    def get_audio_tracks(self) -> Optional[list[dict]]:
+    def get_audio_tracks(self, status=None) -> Optional[list[dict]]:
         """Return available audio tracks with selection and display info.
 
-        Parses VLC status.xml for stream information to build an audio track list.
+        Parses VLC status.xml (`status`, or fetched now) for stream information to build an audio track list.
         Each track dict has: { 'id': int, 'name': str, 'selected': bool, 'index': int, 'stream_index': int }
 
         Returns None if status cannot be fetched.
         """
         try:
-            status = self.get_status()
+            if status is None:
+                status = self.get_status()
             if status is None:
                 return None
 
@@ -741,7 +731,7 @@ class VLCController:
 
                             parts = [p for p in [lang, desc or None, codec or None, (f"{channels}ch" if channels else None)] if p]
                             name = ' / '.join(parts) if parts else (cname or 'Audio Stream')
-                            streams.append({'id': tid, 'name': name, 'stream_index': stream_index})
+                            streams.append({'id': tid, 'name': name, 'stream_index': stream_index, 'language': lang, 'description': desc})
             except Exception as e:
                 self.logger.debug(f"Audio streams parse failed: {e}")
 
@@ -801,7 +791,9 @@ class VLCController:
                             'name': s.get('name'),
                             'selected': False,
                             'index': idx,
-                            'stream_index': s.get('stream_index')
+                            'stream_index': s.get('stream_index'),
+                            'language': s.get('language'),
+                            'description': s.get('description')
                         })
                         idx += 1
             else:
@@ -814,10 +806,10 @@ class VLCController:
             self.logger.error(f"get_audio_tracks error: {e}")
             return None
 
-    def get_subtitle_tracks(self) -> Optional[list[dict]]:
+    def get_subtitle_tracks(self, status=None) -> Optional[list[dict]]:
         """Return available subtitle tracks with selection info.
 
-        Parses VLC status.xml for stream information to build subtitle track list.
+        Parses VLC status.xml (`status`, or fetched now) for stream information to build subtitle track list.
         Each track dict has: { 'id': int, 'name': str, 'selected': bool, 'index': int, 'stream_index': int }
         
         Note: VLC's HTTP API doesn't reliably expose which subtitle is currently selected,
@@ -826,7 +818,8 @@ class VLCController:
         Returns None if status cannot be fetched.
         """
         try:
-            status = self.get_status()
+            if status is None:
+                status = self.get_status()
             if status is None:
                 return None
             
@@ -893,7 +886,7 @@ class VLCController:
                             codec = (imap.get('Codec') or imap.get('codec') or '').strip()
                             parts = [p for p in [lang, desc or None, (codec if not desc else None)] if p]
                             name = ' / '.join(parts) if parts else (cname or 'Subtitle Stream')
-                            streams.append({'id': tid, 'name': name, 'stream_index': stream_index})
+                            streams.append({'id': tid, 'name': name, 'stream_index': stream_index, 'language': lang, 'description': desc})
             except Exception as e:
                 self.logger.debug(f"Subtitle streams parse failed: {e}")
 
@@ -968,7 +961,9 @@ class VLCController:
                             'name': s.get('name'), 
                             'selected': False,  # Caller must set this based on external tracking
                             'index': idx,
-                            'stream_index': s.get('stream_index')
+                            'stream_index': s.get('stream_index'),
+                            'language': s.get('language'),
+                            'description': s.get('description')
                         })
                         idx += 1
             else:

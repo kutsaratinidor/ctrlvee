@@ -71,6 +71,7 @@ _now_playing_tmdb = [None, {}]  # (file uri, TMDB details) of the last file the 
 from src.services.vlc_controller import VLCController
 from src.services.tmdb_service import TMDBService
 from src.services.watch_folder_service import WatchFolderService
+from src.utils import sticky_tracks
 from src.utils.media_utils import MediaUtils
 from src.utils.self_update import pull_update
 from src.utils.system_status import format_duration, host_lines, host_stats
@@ -3629,7 +3630,8 @@ async def subtitles_set(interaction: discord.Interaction, track: str):
             return
         if playback_cog:
             setattr(playback_cog, 'selected_subtitle_stream_index', None)
-        await interaction.response.send_message("Subtitles disabled.", ephemeral=True)
+        kept = playback_cog.keep_track('subtitle', sticky_tracks.OFF, tracks) if playback_cog else ""
+        await interaction.response.send_message(f"Subtitles disabled.{kept}", ephemeral=True)
         return
 
     try:
@@ -3681,7 +3683,8 @@ async def subtitles_set(interaction: discord.Interaction, track: str):
     fallback_name = selected_track.get('name') if selected_track else 'Unknown'
     fallback_pos = selected_track.get('index') if selected_track else pos_index
     await interaction.response.send_message(
-        f"Selected subtitle {fallback_pos}: {fallback_name}",
+        f"Selected subtitle {fallback_pos}: {fallback_name}"
+        + (playback_cog.keep_track('subtitle', selected_track, tracks) if playback_cog else ""),
         ephemeral=True,
     )
 
@@ -3691,10 +3694,12 @@ async def subtitles_next(interaction: discord.Interaction):
     if not await _check_allowed_roles_for_interaction(interaction):
         return
 
-    if vlc.subtitle_next():
-        await interaction.response.send_message("Switched to next subtitle track.", ephemeral=True)
-    else:
-        await interaction.response.send_message("Could not cycle subtitle track.", ephemeral=True)
+    playback_cog = bot.get_cog("PlaybackCommands")
+    if not playback_cog:
+        await interaction.response.send_message("Playback commands are not loaded.", ephemeral=True)
+        return
+    _, message = await playback_cog.cycle_subtitle(1)
+    await interaction.response.send_message(message, ephemeral=True)
 
 
 @subtitles_group.command(name="previous", description="Switch to previous subtitle track")
@@ -3702,10 +3707,12 @@ async def subtitles_previous(interaction: discord.Interaction):
     if not await _check_allowed_roles_for_interaction(interaction):
         return
 
-    if vlc.subtitle_prev():
-        await interaction.response.send_message("Switched to previous subtitle track.", ephemeral=True)
-    else:
-        await interaction.response.send_message("Could not cycle subtitle track.", ephemeral=True)
+    playback_cog = bot.get_cog("PlaybackCommands")
+    if not playback_cog:
+        await interaction.response.send_message("Playback commands are not loaded.", ephemeral=True)
+        return
+    _, message = await playback_cog.cycle_subtitle(-1)
+    await interaction.response.send_message(message, ephemeral=True)
 
 
 @audio_group.command(name="list", description="List audio tracks")
@@ -3808,7 +3815,8 @@ async def audio_set(interaction: discord.Interaction, track: app_commands.Range[
     fallback_name = selected_track.get('name') if selected_track else 'Unknown'
     fallback_pos = selected_track.get('index') if selected_track else pos_index
     await interaction.response.send_message(
-        f"Selected audio {fallback_pos}: {fallback_name}",
+        f"Selected audio {fallback_pos}: {fallback_name}"
+        + (playback_cog.keep_track('audio', selected_track, tracks) if playback_cog else ""),
         ephemeral=True,
     )
 

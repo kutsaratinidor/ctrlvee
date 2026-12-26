@@ -72,7 +72,8 @@ def _cog(vlc):
     for k, v in dict(last_known_state=None, last_known_position=None, last_known_playing_item=None,
                      _initial_scan_pending=False, playback_started_event=asyncio.Event(), last_queue_auto_play=-10,
                      _command_initiated_change=False, _last_command_announce_ts=0, _auto_suppress_seconds=5,
-                     _suppress_auto_announce_until=0).items():
+                     _suppress_auto_announce_until=0, _sticky={}, _show=None, _tracks_item=None,
+                     _tracks_until=None, _unwatched_since=None).items():
         setattr(cog, k, v)
     cog._set_presence = cog._set_voice_channel_status = cog._announce_now_playing = _noop
     return cog
