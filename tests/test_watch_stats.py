@@ -143,6 +143,7 @@ def main():
     check_recently_viewed()
     check_tick()
     check_history_poster_retry()
+    check_poster_without_raqm()
     check_poster_grid()
     check_daily_announcement()
     check_history()
@@ -422,6 +423,34 @@ def check_history_poster_retry():
         tmdb.lookup_media_embed.return_value = (_card("Heat", "https://p"), True)
         assert fill(1_003_600, recap) == 2 and history()[0]["poster"] == recap()[0]["poster"] == "https://p"
         assert fill(1_010_000, history) == 2  # found: never looked up again
+
+
+def check_poster_without_raqm():
+    """Windows draws text without Raqm, where a character the fonts lack comes out as a box."""
+    from PIL import Image, ImageDraw, ImageFont
+    truetype, draw_text, drawn = ImageFont.truetype, ImageDraw.ImageDraw.text, []
+
+    def basic(path, size):
+        return truetype(path, size, layout_engine=ImageFont.Layout.BASIC)
+
+    def text(self, xy, words, *args, **kwargs):
+        drawn.append(words)
+        return draw_text(self, xy, words, *args, **kwargs)
+
+    def forget():
+        wrapped_poster._font.cache_clear()
+        wrapped_poster._has_glyph.cache_clear()
+    forget()
+    with mock.patch.object(ImageFont, "truetype", basic), mock.patch.object(ImageDraw.ImageDraw, "text", text), \
+            mock.patch.object(wrapped_poster, "_download", return_value=Image.new("RGB", (78, 117))):
+        wrapped_poster.render(
+            "Everyone in", "After Hours Club", "Just one more episode.",
+            [("Running time", "338 hours", "between 268 people"), ("Showtime", "4 AM", None), ("Co-starring", "A very long name that gets cut", "and Bo")],
+            ["Drama, Comedy.", "206 movies."], "CtrlVee Wrapped, all time", "Movies", [("Your Mother Your Mother", 20160, "x")], {4: 60})
+        boxes = {c for c in "".join(drawn) if not c.isspace() and not wrapped_poster._has_glyph(c)}
+        odd_spaces = {c for c in "".join(drawn) if c.isspace() and c != " "}
+    forget()
+    assert drawn and not boxes and not odd_spaces, (boxes, odd_spaces)
 
 
 def check_poster_grid():

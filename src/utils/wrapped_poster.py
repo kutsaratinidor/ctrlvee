@@ -78,15 +78,27 @@ def printable(text: str, fallback: str) -> str:
     return kept if any(c.isalnum() for c in kept) else fallback
 
 
-def _spaced(text: str) -> str:
-    """Archivo's word gaps close up at narrow widths; a hair space after each opens them."""
-    return text.replace(" ", " \u200a")
+def _gap(font) -> float:
+    """Extra room after each space: Archivo's word gaps close up at narrow widths. Measured rather
+    than a hair space, which the font lacks and Pillow without Raqm (Windows) draws as a box."""
+    return font.size / 16
 
 
-def _wrap(draw, text: str, font, room: float, most: int) -> list:
+def _length(text: str, font) -> float:
+    return font.getlength(text) + text.count(" ") * _gap(font)
+
+
+def _put(draw, x: float, y: float, text: str, ink, font) -> None:
+    """Draw a line of text with its baseline at `y`."""
+    for word in text.split(" "):
+        draw.text((x, y), word, ink, font, anchor="ls")
+        x += font.getlength(f"{word} ") + _gap(font)
+
+
+def _wrap(text: str, font, room: float, most: int) -> list:
     """`text` in up to `most` lines, ending in … when it doesn't fit."""
     def length(line):
-        return draw.textlength(_spaced(line), font)
+        return _length(line, font)
     lines = [""]
     for word in text.split():
         trial = f"{lines[-1]} {word}".strip()
@@ -101,7 +113,7 @@ def _wrap(draw, text: str, font, room: float, most: int) -> list:
             while line and length(line + "…") > room:
                 line = line[:-1]
             lines[i] = line.rstrip() + "…"
-    return [_spaced(line) for line in lines]
+    return lines
 
 
 def _title_rows(title: str) -> list:
@@ -210,21 +222,21 @@ def _draw(lead, title, tagline, credits, extras, footer, heading, top, posters, 
 
     # Built up from the bottom, so the artwork gets all the height that's left
     y = H - MARGIN
-    draw.text((MARGIN, y), _spaced(footer), ink, _text(32, 600), anchor="ls")
+    _put(draw, MARGIN, y, footer, ink, _text(32, 600))
     line = ""
     for extra in extras:
-        if draw.textlength(_spaced(f"{line} {extra}"), _text(32, 600)) <= room:
+        if _length(f"{line} {extra}".strip(), _text(32, 600)) <= room:
             line = f"{line} {extra}".strip()
     y -= 56
-    draw.text((MARGIN, y), _spaced(line), ink, _text(32, 600), anchor="ls")
+    _put(draw, MARGIN, y, line, ink, _text(32, 600))
 
     y -= 244
     column = room / 3
     for i, (label, value, detail) in enumerate(credits):
         x, wide = MARGIN + i * column, column - 30
-        draw.text((x, y + 22), _spaced(label), ink, _text(32), anchor="ls")
+        _put(draw, x, y + 22, label, ink, _text(32))
         value_font = _text(44, 800, 75)
-        draw.text((x, y + 76), _wrap(draw, value, value_font, wide, 1)[0], ink, value_font, anchor="ls")
+        _put(draw, x, y + 76, _wrap(value, value_font, wide, 1)[0], ink, value_font)
         if detail is None:
             most, step = max(hours.values()), wide / 24
             peak = max(hours, key=hours.get)
@@ -233,12 +245,12 @@ def _draw(lead, title, tagline, credits, extras, footer, heading, top, posters, 
                 left = x + hour * step
                 draw.rectangle((left, y + 172 - bar, left + step - 4, y + 172), ink if hour == peak else soft)
         else:
-            for n, text in enumerate(_wrap(draw, detail, _text(32), wide, 2)):
-                draw.text((x, y + 126 + n * 38), text, ink, _text(32), anchor="ls")
+            for n, text in enumerate(_wrap(detail, _text(32), wide, 2)):
+                _put(draw, x, y + 126 + n * 38, text, ink, _text(32))
 
     y -= 46
     if tagline:
-        draw.text((MARGIN, y), _spaced(tagline), ink, _text(44, 600, 80), anchor="ls")
+        _put(draw, MARGIN, y, tagline, ink, _text(44, 600, 80))
         y -= 62
     rows = _title_rows(title)
     font, tracking = _title_font(draw, rows)
@@ -252,23 +264,23 @@ def _draw(lead, title, tagline, credits, extras, footer, heading, top, posters, 
         top_edge = y + above
     y = top_edge - 24
     lead_font = _text(52, 700)
-    draw.text((MARGIN, y - 6), _wrap(draw, lead, lead_font, room, 1)[0], ink, lead_font, anchor="ls")
+    _put(draw, MARGIN, y - 6, _wrap(lead, lead_font, room, 1)[0], ink, lead_font)
     y -= 92
 
     # Artwork: strips as wide as their share of the hours, each labelled underneath
     name_font, x, strips = _text(32, 600, 68), 0, []
     for (name, seconds, _), width in zip(top, strip_widths([seconds for _, seconds, _ in top])):
         left = max(MARGIN, x + 4)
-        strips.append((x, width, left, seconds, _wrap(draw, name, name_font, x + width - left - 12, 3)))
+        strips.append((x, width, left, seconds, _wrap(name, name_font, x + width - left - 12, 3)))
         x += width + GAP
     bottom = y - 124 - 35 * max(len(lines) for *_, lines in strips)
-    draw.text((MARGIN, bottom + 42), _spaced(heading), ink, _text(32, 600), anchor="ls")
+    _put(draw, MARGIN, bottom + 42, heading, ink, _text(32, 600))
     for (x, width, left, seconds, lines), poster in zip(strips, posters):
         if poster:
             image.paste(ImageOps.fit(poster, (width, bottom), Image.Resampling.LANCZOS, centering=(0.5, 0.35)), (x, 0))
         else:
             draw.rectangle((x, 0, x + width - 1, bottom - 1), soft)
-        draw.text((left, bottom + 92), _spaced(f"{hours_text(seconds)} h"), ink, _text(44, 800, 75), anchor="ls")
+        _put(draw, left, bottom + 92, f"{hours_text(seconds)} h", ink, _text(44, 800, 75))
         for n, text in enumerate(lines):
-            draw.text((left, bottom + 134 + n * 35), text, ink, name_font, anchor="ls")
+            _put(draw, left, bottom + 134 + n * 35, text, ink, name_font)
     return image

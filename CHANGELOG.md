@@ -1,3 +1,8 @@
+## 1.42.1 - 2026-12-27
+
+### Fixed
+- **Boxes between words on Wrapped posters**: on Windows, every space on the posters was followed by a crossed box, which also cut titles and names short.
+
 ## 1.42.0 - 2026-12-26
 
 ### Added
