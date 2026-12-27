@@ -79,6 +79,41 @@ SCHEDULE_BACKUP_FILE = "schedule_backup.json"
 SCHEDULE_CARDS_MAX = 10  # Discord's limit on embeds per message
 SOON_SECONDS = 3600
 LATE_SECONDS = 15 * 60  # How long a schedule that can't start is retried; later than this it isn't played
+UNSURE_SECONDS = 4 * 3600  # How close schedules of unknown length get a note that they might overlap
+
+
+def total_seconds(lengths) -> int | None:
+    """Sum of runtimes; None as soon as one is unknown."""
+    total = 0
+    for length in lengths:
+        if not isinstance(length, int):
+            return None
+        total += length
+    return total
+
+
+def fill_durations(scheduled: list, dt: datetime) -> None:
+    """Read missing runtimes of schedules in the day before `dt`, which might still be playing then. Blocking."""
+    for s in scheduled:
+        if not isinstance(s.get("duration"), int) and 0 < (dt - s["dt"]).total_seconds() < 86400:
+            s["duration"] = total_seconds(MediaUtils.probe_duration(uri) for uri in [s.get("uri"), *s.get("then", ())])
+
+
+def find_clashes(scheduled: list, dt: datetime, duration: int | None) -> tuple:
+    """What a schedule at `dt` running `duration` seconds collides with: (the one starting that same minute
+    or None, those it overlaps, those within UNSURE_SECONDS where the earlier one's runtime is unknown)."""
+    same, overlaps, unsure = None, [], []
+    for s in sorted(scheduled, key=lambda s: s["dt"]):
+        gap = (s["dt"] - dt).total_seconds()
+        length = duration if gap > 0 else s.get("duration")  # Of whichever starts first
+        if abs(gap) < 60:
+            same = same or s
+        elif not isinstance(length, int):
+            if abs(gap) < UNSURE_SECONDS:
+                unsure.append(s)
+        elif abs(gap) < length:
+            overlaps.append(s)
+    return same, overlaps, unsure
 
 
 def tmdb_info(tmdb, entry) -> dict:
@@ -259,58 +294,27 @@ class Scheduler(commands.Cog):
 
         Usage: shown with the configured command prefix.
         """
+        from .schedule_form import add_schedule  # It imports this module
         try:
-            dt = datetime.strptime(f"{date} {time}", "%Y-%m-%d %H:%M")
-            dt = dt.replace(tzinfo=PH_TZ)
-            now = datetime.now(PH_TZ)
-            if dt <= now:
-                await ctx.send("❌ Scheduled time must be in the future (PH time).")
-                return
-            # Check for double scheduling (same movie, same time within 1 minute)
-            for s in self.scheduled:
-                if s["number"] == number and abs((s["dt"] - dt).total_seconds()) < 60:
-                    await ctx.send(f"❌ Item #{number} is already scheduled at {format_schedule_time(s['dt'])}. Double scheduling is not allowed.")
-                    return
-            # Get movie title and duration from playlist (on demand)
-            playlist = self.vlc.get_playlist()
+            dt = datetime.strptime(f"{date} {time}", "%Y-%m-%d %H:%M").replace(tzinfo=PH_TZ)
+        except ValueError:
+            await ctx.send(f"❌ Invalid date/time format. Use: {format_cmd_inline('schedule <number> <YYYY-MM-DD> <HH:MM>')}")
+            return
+        if dt <= datetime.now(PH_TZ):
+            await ctx.send("❌ Scheduled time must be in the future (PH time).")
+            return
+        async with ctx.typing():
+            playlist = await asyncio.to_thread(self.vlc.get_playlist)
             items = playlist.findall('.//leaf') if playlist is not None else []
-            idx = number - 1
-            if not (0 <= idx < len(items)):
+            if not 1 <= number <= len(items):
                 await ctx.send(f"❌ Item number {number} is out of bounds. There are {len(items)} items in the playlist.")
                 return
-            filename = items[idx].get('name', 'Unknown')
-            title = MediaUtils.clean_movie_title(filename)
-            item_uri = items[idx].get('uri')
-            duration = MediaUtils.get_media_duration(items[idx])
-            entry = {
-                "number": number,
-                "title": title,
-                "uri": item_uri,
-                "dt": dt,
-                "user": ctx.author.id,
-                "channel": ctx.channel.id,
-                "duration": duration
-            }
-            self.scheduled.append(entry)
-            self._save_schedule_backup()
-            if duration == 'Loading...':
-                dur_str = 'Loading...'
-            elif duration:
-                dur_str = MediaUtils.format_time(duration)
-            else:
-                dur_str = "Unknown"
-            embed = discord.Embed(
-                title="Scheduled",
-                color=discord.Color.green()
-            )
-            embed.add_field(name="Number", value=f"#{number}", inline=True)
-            embed.add_field(name="Title", value=title, inline=True)
-            embed.add_field(name="Scheduled For", value=format_schedule_time(dt), inline=False)
-            embed.add_field(name="Duration", value=dur_str, inline=True)
-            embed.add_field(name="Scheduled By", value=ctx.author.mention, inline=True)
-            await ctx.send(embed=embed)
-        except Exception as e:
-            await ctx.send(f"❌ Invalid date/time format. Use: {format_cmd_inline('schedule <number> <YYYY-MM-DD> <HH:MM>')}")
+            leaf = items[number - 1]
+            title = {"name": MediaUtils.clean_movie_title(leaf.get("name", "Unknown"))}
+            message = await add_schedule(self, title, [("", leaf)], dt, ctx.author.id, ctx.channel.id)
+        sent = await ctx.send(**message)
+        if "view" in message:
+            message["view"].message = sent
 
     async def schedule_list_message(self) -> dict:
         """send() arguments for the schedule list: a header line and one card per movie,

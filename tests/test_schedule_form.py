@@ -159,12 +159,67 @@ async def check_submit():
     assert await sf.playlist_titles(cog) is None and not hasattr(cog, "_titles_cache")
 
 
+async def check_clashes():
+    titles, cog = sf.build_titles(playlist().findall(".//leaf")), make_cog()
+    day = (datetime.now(sc.PH_TZ) + timedelta(days=2)).replace(hour=20, minute=0, second=0, microsecond=0)
+    heat, dark, long = (find(titles, n) for n in ("Heat (1995)", "Dark Matter (2007)", "Long Show"))
+    chosen = {"day": day.date().isoformat(), "hour": "20", "minute": "0"}
+
+    async def add(title, minutes, items=None, **kw):
+        return await sf.add_schedule(cog, title, items or title["items"], day + timedelta(minutes=minutes), 7, 9, **kw)
+    buttons = lambda m: [b.label for b in m["view"].children] if "view" in m else []
+
+    assert buttons(await add(heat, 0)) == ["Undo"]  # 8 to 9 PM, every file is an hour
+    # Another title at the same time is refused, even with "anyway"
+    for kw in ({}, {"anyway": True}):
+        m = await add(dark, 0, chosen=chosen, **kw)
+        assert "Heat" in m["content"] and "already scheduled" in m["content"] and buttons(m) == ["Change it"], m
+    # Overlaps from either side, or the same movie again, are asked about; back to back is fine
+    for title, minutes, items in ((dark, 30, None), (dark, -30, None), (heat, 5, None), (long, -120, long["items"][:3])):
+        m = await add(title, minutes, items, chosen=chosen)
+        assert "Not scheduled yet" in m["content"] and "Heat" in m["content"] and buttons(m) == ["Change it", "Schedule anyway"], m
+    assert buttons(await add(dark, 30)) == ["Schedule anyway"] and len(cog.scheduled) == 1
+    assert buttons(await add(dark, 60)) == buttons(await add(long, -120, long["items"][:2])) == ["Undo"]
+    assert len(cog.scheduled) == 3
+
+    # Only whoever is scheduling gets to choose
+    cog.scheduled = cog.scheduled[:1]
+    view, i, other = (await add(dark, 30, chosen=chosen))["view"], interaction(), interaction(user=8)
+    assert await view.interaction_check(i) and not await view.interaction_check(other)
+    await view.change.callback(i)
+    assert [o.value for o in i.response.send_modal.call_args.args[0].hour.options if o.default] == ["20"]
+    i.edit_original_response = mock.AsyncMock()
+    await view.force.callback(i)
+    assert len(cog.scheduled) == 2 and "Scheduled" in i.edit_original_response.call_args.kwargs["content"]
+
+    # A runtime VLC doesn't know is read from the file; if that fails too, the reply says it might overlap
+    cog.scheduled = [{"number": 1, "title": "Heat", "uri": "file:///m/x.mkv", "dt": day, "duration": "Loading..."}]
+    with mock.patch.object(sc.MediaUtils, "probe_duration", return_value=None):
+        m = await add(dark, 30)
+        assert "might overlap **Heat**" in m["content"] and len(cog.scheduled) == 2
+    cog.scheduled = cog.scheduled[:1]
+    with mock.patch.object(sc.MediaUtils, "probe_duration", return_value=7200):
+        assert "Not scheduled yet" in (await add(dark, 90))["content"] and cog.scheduled[0]["duration"] == 7200
+
+    # !schedule has the same checks
+    ctx = mock.MagicMock(author=types.SimpleNamespace(id=7), channel=types.SimpleNamespace(id=9))
+    ctx.send = mock.AsyncMock()
+    say = lambda: ctx.send.call_args.kwargs.get("content") or ctx.send.call_args.args[0]
+    command, date = sc.Scheduler.schedule_movie.callback, day.date().isoformat()
+    for number, when, reply in ((2, "20:00", "already scheduled"), (2, "21:00", "Not scheduled yet"), (999, "23:00", "out of bounds"),
+                                (2, "25:00", "Invalid date"), (2, "23:00", "✅")):
+        await command(cog, ctx, number, date, when)
+        assert reply in say(), (when, say())
+    assert len(cog.scheduled) == 2 and cog.scheduled[1]["number"] == 2
+
+
 if __name__ == "__main__":
     check_titles()
 
     async def run():
         check_form()
         await check_submit()
+        await check_clashes()
     with tempfile.TemporaryDirectory() as tmp, mock.patch.object(sc, "SCHEDULE_BACKUP_FILE", os.path.join(tmp, "s.json")):
         asyncio.run(run())
     print("schedule form: all checks passed")

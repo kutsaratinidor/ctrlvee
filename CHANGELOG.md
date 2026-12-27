@@ -1,3 +1,11 @@
+## 1.43.0 - 2026-12-27
+
+### Added
+- **Schedule clash check**: two schedules can't start at the same time any more, even for different titles. If a new one overlaps another, the bot shows both times before scheduling and offers "Change it" or "Schedule anyway". Works for `/schedule add` and `!schedule`, and counts every episode of a series.
+
+### Changed
+- `!schedule` replies with the same poster card and Undo button as `/schedule add`.
+
 ## 1.42.1 - 2026-12-27
 
 ### Fixed

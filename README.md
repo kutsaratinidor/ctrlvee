@@ -462,6 +462,8 @@ Scheduling commands need an allowed role, but you don't need to be in the voice 
 - `!schedules`
 - `!unschedule <number>`
 
+Two schedules can't start at the same time. If a new one would overlap another, the bot shows both times and schedules it only if you press **Schedule anyway**; otherwise the one that starts later would cut the other off. Lengths come from VLC or from the file itself. If a length can't be read, the item is scheduled with a note that it might overlap. What's playing right now isn't checked.
+
 If VLC doesn't respond at the scheduled time, the bot keeps trying for 15 minutes. After that, or if the bot was off and comes back more than 15 minutes late, it skips the item and says so in the announce channels and the channel it was scheduled from.
 
 `!schedules` / `/schedule list` show one card per schedule, soonest first (up to 10): TMDB poster, title linked to TMDB, rating and genres, start time in your own timezone and in PH time, runtime and end time, and who scheduled it. A series also shows its episodes (`S01E03 to S01E12 · 10 episodes`), with the runtime and end time of all of them together. The colour shows how soon it starts: orange within the hour, green later today, blurple after that. TMDB details are looked up the first time a schedule is listed and kept with the schedule.

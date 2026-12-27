@@ -13,7 +13,7 @@ import discord
 
 from ..utils.media_utils import MediaUtils
 from ..utils.sticky_tracks import parse_episode, show_key
-from .scheduler import PH_TZ, schedule_card, tmdb_info
+from .scheduler import PH_TZ, fill_durations, find_clashes, schedule_card, tmdb_info, total_seconds
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +162,7 @@ class ScheduleForm(discord.ui.Modal):
             await interaction.response.send_message(f"❌ {e}", view=RetryView(self.cog, self.picked, chosen), ephemeral=True)
             return
         await interaction.response.defer(thinking=True)
-        message = await add_schedule(self.cog, self.picked, items, dt, interaction.user.id, interaction.channel_id)
+        message = await add_schedule(self.cog, self.picked, items, dt, interaction.user.id, interaction.channel_id, chosen)
         sent = await interaction.followup.send(**message, wait=True)
         if "view" in message:
             message["view"].message = sent
@@ -185,8 +185,22 @@ class RetryView(discord.ui.View):
         await interaction.response.send_modal(ScheduleForm(self.cog, self.title, self.chosen))
 
 
-async def add_schedule(cog, title: dict, items: list, dt: datetime, user_id: int, channel_id: int) -> dict:
-    """Schedule `items` (label, leaf) back to back from `dt`. Returns keyword arguments for send()."""
+def _named(s: dict) -> str:
+    return f"**{discord.utils.escape_markdown(str(s.get('title') or 'Unknown')[:100])}**"
+
+
+def _span(dt: datetime, duration) -> str:
+    """Start, and end when the runtime is known, in each viewer's own timezone."""
+    ts = int(dt.timestamp())
+    return f"<t:{ts}:f>" + (f" to <t:{ts + duration}:t>" if isinstance(duration, int) else "")
+
+
+async def add_schedule(cog, title: dict, items: list, dt: datetime, user_id: int, channel_id: int,
+                       chosen: dict | None = None, anyway: bool = False) -> dict:
+    """Schedule `items` (label, leaf) back to back from `dt`. Returns keyword arguments for send().
+
+    Another schedule starting that minute is refused; one it overlaps is asked about first, unless
+    `anyway`. `chosen` is what was picked in the form, to reopen it."""
     playlist = await asyncio.to_thread(cog.vlc.get_playlist)
     if playlist is None:
         return {"content": "❌ VLC isn't answering, so nothing was scheduled. Try again in a moment."}
@@ -195,33 +209,97 @@ async def add_schedule(cog, title: dict, items: list, dt: datetime, user_id: int
         cog._titles_cache = (0, None)
         return {"content": f"❌ {title['name']} changed in the playlist just now, so nothing was scheduled. Run the command again."}
     first = items[0][1]
-    clash = next((s for s in cog.scheduled if s.get("uri") == first.get("uri") and abs((s["dt"] - dt).total_seconds()) < 60), None)
-    if clash:
-        return {"content": f"❌ That's already scheduled for <t:{int(dt.timestamp())}:F>."}
-    durations = [MediaUtils.get_media_duration(leaf) for _, leaf in items]
+
+    def lengths():
+        fill_durations(list(cog.scheduled), dt)
+        return total_seconds(MediaUtils.resolve_duration(leaf) for _, leaf in items)
+    duration = await asyncio.to_thread(lengths)
     labels = [label for label, _ in items if label]
     entry = {
         "number": uris.index(first.get("uri")) + 1,
         "title": f"{title['name']} {labels[0]}" if labels else title["name"],
         "uri": first.get("uri"), "dt": dt, "user": user_id, "channel": channel_id,
-        "duration": sum(durations) if all(isinstance(d, int) for d in durations) else None,
+        "duration": duration,
     }
     if labels:
         entry["episodes"] = labels
         entry["then"] = [leaf.get("uri") for _, leaf in items[1:]]
+    # No awaits from here to the append, so two people can't take the same time at once
+    if dt <= datetime.now(PH_TZ):
+        return {"content": "❌ That time has passed, so nothing was scheduled."}
+    same, overlaps, unsure = find_clashes(cog.scheduled, dt, duration)
+    ask = lambda can_force: ClashView(cog, title, items, dt, user_id, channel_id, chosen, can_force)
+    if same:
+        message = {"content": f"❌ {_named(same)} is already scheduled for <t:{int(dt.timestamp())}:F>, so nothing was scheduled. "
+                              "Only one thing can start at a time."}
+        return {**message, "view": ask(False)} if chosen else message
+    if overlaps and not anyway:
+        listed = "\n".join(f"• {_named(s)}, {_span(s['dt'], s.get('duration'))}" for s in overlaps[:10])
+        more = f"\n• and {len(overlaps) - 10} more" if len(overlaps) > 10 else ""
+        return {"content": f"⚠️ **Not scheduled yet.** {_named(entry)}, {_span(dt, duration)}, overlaps:\n{listed}{more}\n"
+                           "Whichever starts later will cut the other off.", "view": ask(True)}
     cog.scheduled.append(entry)
     cog._save_schedule_backup()
     entry["tmdb"] = await asyncio.to_thread(tmdb_info, cog.tmdb, entry)
     cog._save_schedule_backup()
-    return {"content": "✅ **Scheduled**", "embed": schedule_card(entry, datetime.now(PH_TZ)), "view": UndoView(cog, entry)}
+    note = f"\n⚠️ This might overlap {_named(unsure[0])}, {_span(unsure[0]['dt'], None)}. I couldn't read how long the first one runs." if unsure else ""
+    return {"content": f"✅ **Scheduled**{note}", "embed": schedule_card(entry, datetime.now(PH_TZ)), "view": UndoView(cog, entry)}
 
 
-class UndoView(discord.ui.View):
+class _OwnerView(discord.ui.View):
+    """Buttons that go away after UNDO_SECONDS, once `message` is set."""
+
+    message = None
+
+    def __init__(self):
+        super().__init__(timeout=UNDO_SECONDS)
+
+    async def on_timeout(self) -> None:
+        if self.message:
+            try:
+                await self.message.edit(view=None)
+            except discord.HTTPException:
+                pass
+
+
+class ClashView(_OwnerView):
+    """For a schedule that collides with another: change it, or keep it anyway when it only overlaps."""
+
+    def __init__(self, cog, title, items, dt, user_id, channel_id, chosen, can_force: bool):
+        super().__init__()
+        self.cog, self.title, self.user_id, self.chosen = cog, title, user_id, chosen
+        self.args = (cog, title, items, dt, user_id, channel_id, chosen)
+        if not chosen:  # Typed as !schedule, so there's no form to reopen
+            self.remove_item(self.change)
+        if not can_force:
+            self.remove_item(self.force)
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.user_id:
+            return True
+        await interaction.response.send_message("Only the person scheduling this can choose.", ephemeral=True)
+        return False
+
+    @discord.ui.button(label="Change it", style=discord.ButtonStyle.primary)
+    async def change(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await interaction.response.send_modal(ScheduleForm(self.cog, self.title, self.chosen))
+
+    @discord.ui.button(label="Schedule anyway", style=discord.ButtonStyle.secondary)
+    async def force(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await interaction.response.edit_message(content="Scheduling…", view=None)
+        message = await add_schedule(*self.args, anyway=True)
+        sent = await interaction.edit_original_response(**{"view": None, **message})
+        if "view" in message:
+            message["view"].message = sent
+
+
+class UndoView(_OwnerView):
     """Undo button for whoever just scheduled something."""
 
     def __init__(self, cog, entry: dict):
-        super().__init__(timeout=UNDO_SECONDS)
-        self.cog, self.entry, self.message = cog, entry, None
+        super().__init__()
+        self.cog, self.entry = cog, entry
 
     @discord.ui.button(label="Undo", style=discord.ButtonStyle.secondary)
     async def undo(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -234,13 +312,6 @@ class UndoView(discord.ui.View):
             self.cog._drop(self.entry)
         text = "🗑️ **Schedule removed**" if waiting else "This schedule already started or was removed."
         await interaction.response.edit_message(content=text, view=None)
-
-    async def on_timeout(self) -> None:
-        if self.message:
-            try:
-                await self.message.edit(view=None)
-            except discord.HTTPException:
-                pass
 
 
 class RemoveView(discord.ui.View):
