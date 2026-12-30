@@ -136,6 +136,8 @@ class GenreService:
         self._by_folder: dict = {}
         self._by_file: dict = {}
         self._by_title: dict = {}
+        self._names_by_file: dict = {}  # every title Radarr knows a movie by, by file name and by "title|year"
+        self._names_by_title: dict = {}
         self._radarr_next = 0.0
 
     def _load(self) -> dict:
@@ -176,18 +178,25 @@ class GenreService:
         self._radarr_next = time.time() + (RADARR_RETRY_SECONDS if failed else RADARR_REFRESH_SECONDS)
 
         by_folder, by_file, by_title = {}, {}, {}
+        names_by_file, names_by_title = {}, {}
         for movies in self._radarr_lists.values():
             for movie in movies:
                 if not isinstance(movie, dict):
-                    continue
-                genres = _clean_genres(movie.get("genres"))
-                if not genres:  # unknown to Radarr: leave it to TMDB
                     continue
                 movie_file = movie.get("movieFile") if isinstance(movie.get("movieFile"), dict) else {}
                 path = movie_file.get("path")
                 if not path and movie_file.get("relativePath") and movie.get("path"):
                     path = f"{movie['path']}/{movie_file['relativePath']}"
                 local = _local_path(path)
+                own = {movie.get("title"), movie.get("originalTitle")} - {None, ""}
+                names = own | {alt["title"] for alt in movie.get("alternateTitles") or [] if isinstance(alt, dict) and alt.get("title")}
+                if local:
+                    names_by_file.setdefault(_file_keys(local)[1], set()).update(names)
+                for title in own if movie.get("year") else ():
+                    names_by_title.setdefault(title_key(f"{title} ({movie['year']})"), set()).update(names)
+                genres = _clean_genres(movie.get("genres"))
+                if not genres:  # unknown to Radarr: leave it to TMDB
+                    continue
                 if local:
                     folder_key, file_key = _file_keys(local)
                     _put(by_folder, folder_key, genres)
@@ -195,9 +204,10 @@ class GenreService:
                 # By title only with a year: a yearless title (an announced movie) would match
                 # any playlist file without a year in its name
                 if movie.get("year"):
-                    for title in {movie.get("title"), movie.get("originalTitle")} - {None, ""}:
+                    for title in own:
                         _put(by_title, title_key(f"{title} ({movie['year']})"), genres)
         self._by_folder, self._by_file, self._by_title = by_folder, by_file, by_title
+        self._names_by_file, self._names_by_title = names_by_file, names_by_title
         logger.info(
             f"Genre refresh: {sum(g is not None for g in by_file.values())} movie files from "
             f"{len(self.radarr) - failed}/{len(self.radarr)} Radarr instance(s)"
@@ -213,6 +223,14 @@ class GenreService:
         if not key or key.endswith("|"):
             return None
         return self._by_file.get(file_key) or self._by_title.get(key)
+
+    def other_names(self, item) -> set:
+        """Every title Radarr knows a playlist movie by, alternate and foreign ones included."""
+        path = _item_path(item)
+        key = title_key(os.path.basename(path)) if path and is_movie(item) else None
+        if not key or key.endswith("|"):  # too generic without a year, as in _radarr_genres
+            return set()
+        return self._names_by_file.get(_file_keys(path)[1]) or self._names_by_title.get(key) or set()
 
     def genres_for(self, item) -> list | None:
         """Genres of a playlist movie: None when it isn't a movie or isn't known yet,

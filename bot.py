@@ -1,6 +1,7 @@
 import sys
 import os
 import asyncio
+import functools
 import logging
 import threading
 import re
@@ -976,7 +977,9 @@ async def setup_hook():
     try:
         # Add cogs
         await bot.add_cog(PlaybackCommands(bot, vlc, tmdb_service, watch_service))
-        await bot.add_cog(PlaylistCommands(bot, vlc, tmdb_service, watch_service, genre_service))
+        playlist_cog = PlaylistCommands(bot, vlc, tmdb_service, watch_service, genre_service)
+        playlist_cog.request_offer = _request_offer
+        await bot.add_cog(playlist_cog)
         await bot.add_cog(Scheduler(bot, vlc))
         await bot.add_cog(WatchCommands(bot, watch_service, vlc))
         await bot.add_cog(StatsCommands(bot, vlc, stats_service, tmdb_service, genre_service))
@@ -2298,16 +2301,35 @@ admin_group = app_commands.Group(name="admin", description="CtrlVee owner admini
 request_group = app_commands.Group(name="request", description="CtrlVee media requests")
 
 
-async def _reply(interaction: discord.Interaction, *args, **kwargs) -> None:
-    """Send an interaction reply via response or followup, whichever is still open.
+async def _reply(interaction: discord.Interaction, *args, **kwargs):
+    """Send an interaction reply via response or followup, whichever is still open. Returns the message.
 
     Needed because the schedule-proximity confirmation defers the response while
     it waits on Continue/Cancel, so the eventual result must go through followup.
     """
     if interaction.response.is_done():
-        await interaction.followup.send(*args, **kwargs)
-    else:
-        await interaction.response.send_message(*args, **kwargs)
+        return await interaction.followup.send(*args, **kwargs)
+    return (await interaction.response.send_message(*args, **kwargs)).resource
+
+
+async def _reply_loading(interaction: discord.Interaction, item, text: str) -> None:
+    """Reply for an item just played, suggesting shuffle off for an episode."""
+    playback_cog = bot.get_cog("PlaybackCommands")
+    if not playback_cog:
+        await _reply(interaction, text)
+        return
+    await _defer_if_needed(interaction)  # It asks VLC about shuffle first
+    await playback_cog.send_loading(functools.partial(_reply, interaction), interaction.user, item, text)
+
+
+async def _reply_suggestions(interaction: discord.Interaction, playlist_cog, query: str):
+    """Reply to a search that found nothing with likely titles, or an offer to request it.
+    Returns the message, None without either."""
+    suggestions = await playlist_cog.suggestion_reply(interaction.user.id, query)
+    if not suggestions:
+        return None
+    suggestions["view"].message = await _reply(interaction, **suggestions)
+    return suggestions["view"].message
 
 
 async def _defer_if_needed(interaction: discord.Interaction) -> None:
@@ -2534,6 +2556,102 @@ class MovieRequestSelectView(discord.ui.View):
             await self.message.delete()
         except Exception:
             pass
+
+
+async def _request_picker(title: str, user: discord.abc.User, media_type: str) -> Optional[dict]:
+    """send() arguments to pick which TMDB match of `title` to request; None when TMDB has none."""
+    search = tmdb_service.search_tv if media_type == "tv" else tmdb_service.search_movies
+    candidates = await asyncio.to_thread(search, title)
+    without_year = re.sub(r"\s+\(?(19|20)\d{2}\)?\s*$", "", title)
+    if not candidates and without_year != title:  # TMDB doesn't match "Inception 2010"
+        candidates = await asyncio.to_thread(search, without_year)
+    if not candidates:
+        return None
+    embed = discord.Embed(
+        title=f"Which {_request_noun(media_type)} did you mean?",
+        description="\n".join(
+            f"**{c['title']}**" + (f" ({c['year']})" if c.get('year') else "") for c in candidates
+        ),
+        color=discord.Color.blue(),
+    )
+    return {"embed": embed, "view": MovieRequestSelectView(candidates, user, media_type)}
+
+
+class RequestOfferView(discord.ui.View):
+    """Request buttons under a playlist search that found nothing. The title is picked in the
+    request channel, like with /request: here when this is it, else posted there and linked."""
+
+    def __init__(self, requester_id: int, query: str):
+        super().__init__(timeout=600)  # Discord lets the bot edit its reply for 15 minutes
+        self.requester_id, self.query = requester_id, query
+        self.message = None
+        self.busy = False
+
+    @discord.ui.button(label="Request movie", emoji="🎬", style=discord.ButtonStyle.primary)
+    async def movie(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._request(interaction, "movie")
+
+    @discord.ui.button(label="Request series", emoji="📺", style=discord.ButtonStyle.primary)
+    async def series(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self._request(interaction, "tv")
+
+    async def _request(self, interaction: discord.Interaction, media_type: str) -> None:
+        if interaction.user.id != self.requester_id:
+            await interaction.response.send_message("Only the person who searched can use this. You can request titles with `/request`.", ephemeral=True)
+            return
+        if not await _check_allowed_roles_for_interaction(interaction):
+            return
+        await interaction.response.defer()
+        if self.busy:  # A second click while the first is looking it up
+            return
+        self.busy = True
+        try:
+            here = interaction.channel_id == Config.REQUEST_CHANNEL_ID
+            channel = None
+            if not here:
+                channel = bot.get_channel(Config.REQUEST_CHANNEL_ID) or await bot.fetch_channel(Config.REQUEST_CHANNEL_ID)
+                if not channel.permissions_for(interaction.user).view_channel:
+                    await interaction.followup.send("Requests are made in a channel you can't see. Ask an admin for access.", ephemeral=True)
+                    return
+            picker = await _request_picker(self.query, interaction.user, media_type)
+            if not picker:
+                await interaction.followup.send(
+                    f"TMDB has no {_request_noun(media_type)} by that name either. Check the spelling, then use "
+                    f"`/request {media_type}` in <#{Config.REQUEST_CHANNEL_ID}>.", ephemeral=True)
+                return
+            if here:
+                picker["view"].message = await interaction.edit_original_response(**picker)
+            else:
+                picker["view"].timeout = 300  # They have to get there first
+                message = await channel.send(content=interaction.user.mention, **picker)
+                picker["view"].message = message
+                embed = discord.Embed(title="📨 Almost there", description=f"Pick the right title in {message.jump_url} to finish your request.", color=discord.Color.blurple())
+                await interaction.edit_original_response(embed=embed, view=None)
+            self.stop()
+        except discord.HTTPException:
+            logger.exception("Offering a request after a search failed")
+            await interaction.followup.send(f"I couldn't start the request. Use `/request {media_type}` in <#{Config.REQUEST_CHANNEL_ID}>.", ephemeral=True)
+        finally:
+            self.busy = False
+
+    async def on_timeout(self) -> None:
+        if self.message is not None:
+            try:
+                await self.message.edit(view=None)
+            except discord.HTTPException:
+                pass
+
+
+def _request_offer(requester_id: int, query: str) -> Optional[dict]:
+    """send() arguments offering to request a title the playlist doesn't have; None when requests are off."""
+    if not Config.REQUEST_CHANNEL_ID or not overseerr_service.is_configured():
+        return None
+    embed = discord.Embed(
+        title="🔍 Not in the playlist",
+        description=f"Nothing matches *{discord.utils.escape_markdown(query[:100])}*. Want to request it?",
+        color=discord.Color.blurple(),
+    )
+    return {"embed": embed, "view": RequestOfferView(requester_id, query)}
 
 
 def _build_system_help_embed() -> discord.Embed:
@@ -3040,7 +3158,7 @@ async def playback_play_num(interaction: discord.Interaction, number: app_comman
         playback_cog._seat_playback_owner(interaction.user, item_id)
 
     pretty = MediaUtils.clean_filename_for_display(item.get('name', ''), max_length=120)
-    await _reply(interaction, f"Loading item #{number}: {pretty}")
+    await _reply_loading(interaction, item, f"Loading item #{number}: {pretty}")
 
 
 @playback_group.command(name="status", description="Show current playback status")
@@ -3284,11 +3402,7 @@ async def playlist_search(interaction: discord.Interaction, query: str):
 
     if not results:
         embed.add_field(name="No Results", value="No matches found in the playlist", inline=False)
-        await _reply(interaction, embed=embed)
-        try:
-            reply = await interaction.original_response()
-        except Exception:
-            reply = None
+        reply = await _reply_suggestions(interaction, playlist_cog, query) or await _reply(interaction, embed=embed)
         await _log_no_results_search(interaction, "/playlist search", query, message=reply)
         return
 
@@ -3333,11 +3447,7 @@ async def playlist_play_search(interaction: discord.Interaction, query: str):
     await _defer_if_needed(interaction)
     results = playlist_cog._search_items(query)
     if not results:
-        await _reply(interaction, "No matches found in playlist.", ephemeral=True)
-        try:
-            reply = await interaction.original_response()
-        except Exception:
-            reply = None
+        reply = await _reply_suggestions(interaction, playlist_cog, query) or await _reply(interaction, "No matches found in playlist.", ephemeral=True)
         await _log_no_results_search(interaction, "/playlist play-search", query, message=reply)
         return
 
@@ -3359,7 +3469,7 @@ async def playlist_play_search(interaction: discord.Interaction, query: str):
         if playback_cog:
             playback_cog._seat_playback_owner(interaction.user, item_id)
         pretty = MediaUtils.clean_filename_for_display(item.get('name', ''), max_length=120)
-        await _reply(interaction, f"Loading item #{playlist_num}: {pretty}")
+        await _reply_loading(interaction, item, f"Loading item #{playlist_num}: {pretty}")
         if playback_cog and hasattr(playback_cog, '_announce_now_playing'):
             try:
                 await playback_cog._announce_now_playing('command', item, playlist_num)
@@ -4233,23 +4343,12 @@ async def _start_request(interaction: discord.Interaction, title: str, media_typ
 
     await interaction.response.defer(thinking=True)
 
-    search = tmdb_service.search_tv if media_type == "tv" else tmdb_service.search_movies
-    candidates = search(title)
-    if not candidates:
+    picker = await _request_picker(title, interaction.user, media_type)
+    if not picker:
         reply = await interaction.followup.send(f"No results found for '{title}'.")
         await _log_no_results_search(interaction, f"/request {media_type}", title, message=reply)
         return
-
-    view = MovieRequestSelectView(candidates, interaction.user, media_type)
-    embed = discord.Embed(
-        title=f"Which {_request_noun(media_type)} did you mean?",
-        description="\n".join(
-            f"**{c['title']}**" + (f" ({c['year']})" if c.get('year') else "") for c in candidates
-        ),
-        color=discord.Color.blue(),
-    )
-    message = await interaction.followup.send(embed=embed, view=view)
-    view.message = message
+    picker["view"].message = await interaction.followup.send(**picker)
 
 
 @request_group.command(name="movie", description="Request a movie via Overseerr/Jellyseerr")

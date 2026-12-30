@@ -280,11 +280,15 @@ def _cog(playback):
         queue_item_next=mock.Mock(return_value={"success": True, "queue_order": 2, "total_queued": 2})))
 
 
+async def _send_loading(send, member, item, text):
+    await send(text)
+
+
 def _playback(guard=(True, ""), confirm=True):
     return types.SimpleNamespace(
         _playback_guard=mock.Mock(return_value=guard),
         _confirm_nearby_schedule=mock.AsyncMock(return_value=confirm),
-        _seat_playback_owner=mock.Mock(), _announce_now_playing=mock.AsyncMock(),
+        send_loading=_send_loading, _seat_playback_owner=mock.Mock(), _announce_now_playing=mock.AsyncMock(),
         _queue_next_starts_in=mock.Mock(return_value=1800))
 
 

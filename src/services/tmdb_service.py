@@ -204,7 +204,7 @@ class TMDBService:
         this returns up to `limit` raw candidates in TMDB's own relevance order.
 
         Returns:
-            List of dicts: {tmdb_id, title, year, overview, poster_path}. Empty list
+            List of dicts: {tmdb_id, title, original_title, year, overview, poster_path}. Empty list
             if unconfigured, no results, or on error.
         """
         if not self.api_key:
@@ -222,6 +222,7 @@ class TMDBService:
                 candidates.append({
                     'tmdb_id': item.get('id'),
                     'title': (item.get('name') or item.get('original_name') if is_tv else item.get('title') or item.get('original_title')) or 'Untitled',
+                    'original_title': item.get('original_name' if is_tv else 'original_title'),
                     'year': year,
                     'overview': item.get('overview') or '',
                     'poster_path': item.get('poster_path'),

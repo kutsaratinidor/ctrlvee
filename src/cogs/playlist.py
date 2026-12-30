@@ -11,6 +11,8 @@ from ..utils.media_utils import MediaUtils
 from ..config import Config
 from ..utils.command_utils import format_cmd_inline
 from ..services.genre_service import match_genre, is_movie
+from ..utils import title_suggest
+from .schedule_form import build_titles
 
 logger = logging.getLogger(__name__)
 
@@ -287,7 +289,11 @@ class PlaySearchView(discord.ui.View):
             playback_cog._seat_playback_owner(interaction.user, item_id)
 
         pretty = MediaUtils.clean_filename_for_display(item.get('name', ''), max_length=120)
-        await interaction.followup.send(f'Loading item #{playlist_num}: {pretty}')
+        text = f'Loading item #{playlist_num}: {pretty}'
+        if playback_cog:
+            await playback_cog.send_loading(interaction.followup.send, interaction.user, item, text)
+        else:
+            await interaction.followup.send(text)
 
         if playback_cog and hasattr(playback_cog, '_announce_now_playing'):
             try:
@@ -388,6 +394,27 @@ class GenrePickerView(PlaySearchView):
         await interaction.response.edit_message(embed=self.build_embed(), view=self)
 
 
+class SuggestionView(GenrePickerView):
+    """What a search that found nothing probably meant, to play or queue."""
+
+    def __init__(self, cog, requester_id: int, query: str, results: List[Tuple[int, dict]], notes: dict):
+        super().__init__(cog, requester_id, query, results)
+        self.notes = notes  # {playlist number: the other name it was found by}
+        self.children[1].placeholder = 'Choose an item to queue next'
+
+    def build_embed(self) -> discord.Embed:
+        embed = super().build_embed()
+        embed.title = "🔍 Did you mean…"
+        lines = [
+            line + (f"\n-# also known as {discord.utils.escape_markdown(self.notes[num][:80])}" if num in self.notes else "")
+            for line, (num, _) in zip(embed.description.split("\n"), self.results)
+        ]
+        shown = discord.utils.escape_markdown(self.genre[:100])
+        embed.description = f"Nothing matches *{shown}* exactly. Closest in the playlist:\n\n" + "\n".join(lines)
+        embed.set_footer(text=embed.footer.text.replace(" movies", " found", 1))
+        return embed
+
+
 class RouletteView(GenrePickerView):
     """One random movie from a pool, with Play, Queue next and Spin again buttons."""
 
@@ -441,6 +468,7 @@ class RouletteView(GenrePickerView):
 class PlaylistCommands(commands.Cog):
     # Cap for play-search pickers; the slash embed preview must match this.
     SEARCH_PICKER_CAP = SEARCH_PICKER_CAP
+    request_offer = None  # (user id, query) -> send() arguments offering a request, or None; set in bot.py
 
     def __init__(self, bot: commands.Bot, vlc_controller, tmdb_service, watch_service, genre_service=None):
         self.bot = bot
@@ -653,6 +681,50 @@ class PlaylistCommands(commands.Cog):
 
         return [(pos, itm) for _, pos, itm in scored_results]
 
+    def _suggest(self, query: str) -> Tuple[List[Tuple[int, dict]], dict]:
+        """(results, {number: other name it was found by}) for a search without results. Blocking."""
+        items = self._get_playlist_items()
+        numbers = {item.get('id'): n for n, item in enumerate(items, 1)}
+        titles = build_titles(items)
+        names = [
+            (t, [t["name"], *sorted(self.genres.other_names(t["items"][0][1]) if self.genres and not t["series"] else ())])
+            for t in titles
+        ]
+        found = title_suggest.closest(query, names)
+        if not found and self.tmdb:
+            # TMDB knows other names and languages: take what it finds that's in the playlist
+            by_name = {}
+            for t in titles:
+                bare = re.sub(r" \((\d{4})\)$", "", t["name"])
+                year = t["name"][len(bare) + 2:-1]
+                by_name.setdefault((t["series"], *title_suggest.words(bare)), []).append((t, int(year) if year else None))
+            for series, search in ((False, self.tmdb.search_movies), (True, self.tmdb.search_tv)):
+                for match in search(query, 10):
+                    for name in {match["title"], match.get("original_title")} - {None, ""}:
+                        for t, year in by_name.get((series, *title_suggest.words(name)), ()):
+                            same_year = not year or not match["year"] or abs(year - match["year"]) <= 1
+                            if same_year and all(t is not other for other, _ in found):
+                                found.append((t, t["name"]))
+            found = found[:title_suggest.MAX_TITLES]
+        found.sort(key=lambda f: f[0]["series"])  # A series lists all its episodes, so movies go first
+        results = [(numbers[leaf.get('id')], leaf) for t, _ in found for _, leaf in t["items"]]
+        notes = {numbers[t["items"][0][1].get('id')]: name for t, name in found
+                 if title_suggest.words(name) != title_suggest.words(re.sub(r" \(\d{4}\)$", "", t["name"])) and name != t["name"]}
+        return results, notes
+
+    async def suggestion_reply(self, requester_id: int, query: str) -> Optional[dict]:
+        """send() arguments for a search that found nothing: likely matches, else an offer to
+        request it. None when there's neither."""
+        try:
+            results, notes = await asyncio.to_thread(self._suggest, query)
+        except Exception:
+            logger.exception("Looking for similar titles failed")
+            results = []
+        if not results:
+            return self.request_offer(requester_id, query) if self.request_offer else None
+        view = SuggestionView(self, requester_id, query, results, notes)
+        return {"embed": view.build_embed(), "view": view}
+
     def _build_search_pages(self, results: List[Tuple[int, dict]]) -> List[List[str]]:
         """Paginate search lines while respecting Discord embed field limits.
 
@@ -706,7 +778,12 @@ class PlaylistCommands(commands.Cog):
             return False
 
         logger.info(f"Playing search result: {item.get('name')} (#{playlist_num})")
-        await ctx.send(f'Loading item #{playlist_num}...')
+        playback_cog = self.bot.get_cog('PlaybackCommands')
+        text = f'Loading item #{playlist_num}...'
+        if playback_cog:
+            await playback_cog.send_loading(ctx.send, ctx.author, item, text)
+        else:
+            await ctx.send(text)
 
         search_title, search_year = MediaUtils.parse_movie_filename(item.get('name'))
         movie_embed = self.tmdb.get_movie_metadata(search_title, search_year, file_path=item.get('uri'))
@@ -726,6 +803,13 @@ class PlaylistCommands(commands.Cog):
             basename = MediaUtils.clean_filename_for_display(name)
             await ctx.send(f'Playing: {icon}`{playlist_num}` {basename}')
         return True
+
+    async def _send_suggestions(self, ctx, query: str) -> bool:
+        async with ctx.typing():
+            reply = await self.suggestion_reply(ctx.author.id, query)
+        if reply:
+            reply["view"].message = await ctx.send(**reply)
+        return bool(reply)
 
     @commands.command(name='search')
     @commands.has_any_role(*Config.ALLOWED_ROLES)
@@ -771,7 +855,8 @@ class PlaylistCommands(commands.Cog):
                     value="No matches found in the playlist",
                     inline=False
                 )
-                await ctx.send(embed=embed)
+                if not await self._send_suggestions(ctx, query):
+                    await ctx.send(embed=embed)
         except Exception as e:
             logger.error(f"Error searching playlist: {e}")
             await ctx.send(f'Error searching playlist: {str(e)}')
@@ -790,7 +875,8 @@ class PlaylistCommands(commands.Cog):
 
             results = self._search_items(query)
             if not results:
-                await ctx.send('No matches found in playlist')
+                if not await self._send_suggestions(ctx, query):
+                    await ctx.send('No matches found in playlist')
                 return
 
             if len(results) == 1:

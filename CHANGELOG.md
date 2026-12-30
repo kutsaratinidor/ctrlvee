@@ -1,3 +1,13 @@
+## 1.44.0 - 2026-12-30
+
+### Added
+- **Turn off shuffle for a series**: playing an episode while shuffle is on adds a "Turn off shuffle" button to the bot's reply, so the next episode follows. Only shown when the next playlist item is from the same series.
+- **"Did you mean…" for searches**: when a playlist search finds nothing, the bot suggests the closest titles, with dropdowns to play or queue one. It handles spelling variants and typos (`three colours red` finds Three Colors: Red) and other names of a movie, from Radarr's alternate titles or TMDB.
+- **Request what's missing**: when a search has no suggestion either, the reply has "Request movie" and "Request series" buttons that open the usual request picker. Only when requests are set up.
+
+### Fixed
+- `/request` finds a title typed with its year, like `inception 2010`.
+
 ## 1.43.0 - 2026-12-27
 
 ### Added

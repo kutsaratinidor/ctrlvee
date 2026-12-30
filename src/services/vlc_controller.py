@@ -554,6 +554,19 @@ class VLCController:
         """Toggle shuffle mode on/off"""
         return self.send_command("pl_random")
     
+    def turn_off_shuffle(self) -> bool:
+        """Shuffle off for good: a soft queue that paused it won't bring it back either."""
+        status = self.get_status()
+        if status is None:
+            return False
+        if any(q.get("restore_shuffle") for q in self._queued_items.values()):
+            for q in self._queued_items.values():
+                q["restore_shuffle"] = False
+            self._save_queue_backup()
+        if status.findtext("random") != "true":
+            return True
+        return self.toggle_shuffle() is not None and not self.get_shuffle_state()
+
     def get_repeat_state(self):
         """Check current repeat mode"""
         status = self.get_status()

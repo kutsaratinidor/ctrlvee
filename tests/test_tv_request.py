@@ -76,7 +76,7 @@ def main():
     with mock.patch.object(tmdb_mod.tmdb, "Search") as search:
         search.return_value.tv.return_value = results
         found = service.search_tv("dark")
-    assert found[0] == {"tmdb_id": 1, "title": "Dark", "year": 2017, "overview": "o", "poster_path": "/p"}
+    assert found[0] == {"tmdb_id": 1, "title": "Dark", "original_title": None, "year": 2017, "overview": "o", "poster_path": "/p"}
     assert (found[1]["title"], found[1]["year"]) == ("Ohne", None)
     assert found[2]["title"] == "Untitled"
     with mock.patch.object(tmdb_mod.tmdb, "Search") as search:

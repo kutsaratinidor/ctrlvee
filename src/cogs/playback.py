@@ -151,6 +151,45 @@ class ScheduleConfirmView(discord.ui.View):
                 pass
 
 
+class ShuffleOffView(discord.ui.View):
+    """"Turn off shuffle" under the reply to whoever just played an episode. `text` is the reply
+    without the suggestion, `up_next` what follows the episode once shuffle is off."""
+
+    def __init__(self, cog, requester_id: int, text: str, up_next: str):
+        super().__init__(timeout=600)  # Discord lets the bot edit its reply for 15 minutes
+        self.cog, self.requester_id, self.text, self.up_next = cog, requester_id, text, up_next
+        self.message = None
+
+    @discord.ui.button(label="Turn off shuffle", emoji="🔀", style=discord.ButtonStyle.primary)
+    async def turn_off(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.user.id != self.requester_id:
+            await interaction.response.send_message("Only the person who played this can use the button. `/playback shuffle` works too.", ephemeral=True)
+            return
+        ok, reason = self.cog._playback_guard(interaction.user, presence_only=True)
+        if not ok:
+            await interaction.response.send_message(reason, ephemeral=True)
+            return
+        await interaction.response.defer()
+        if not await asyncio.to_thread(self.cog.vlc.turn_off_shuffle):
+            await interaction.followup.send("Could not turn off shuffle. Try again in a moment.", ephemeral=True)
+            return
+        self.stop()
+        logger.info(f"Shuffle turned off from the episode suggestion by {interaction.user}")
+        queued = self.cog.vlc.get_next_queued_item()
+        up_next = MediaUtils.clean_filename_for_display(queued["item_name"], max_length=120) if queued else self.up_next
+        text = f"{self.text}\n✅ Shuffle is off. Up next: **{up_next}**"
+        if Config.IDLE_SHUFFLE_MINUTES > 0 and Config.VOICE_JOIN_CHANNEL_ID:
+            text += f"\nIt turns back on after the room has been empty for {Config.IDLE_SHUFFLE_MINUTES} minutes."
+        await interaction.edit_original_response(content=text, view=None)
+
+    async def on_timeout(self) -> None:
+        if self.message is not None:
+            try:
+                await self.message.edit(content=self.text, view=None)
+            except discord.HTTPException:
+                pass
+
+
 class PlaybackCommands(commands.Cog):
     def __init__(self, bot, vlc_controller, tmdb_service, watch_service):
         self.bot = bot
@@ -1125,6 +1164,35 @@ class PlaybackCommands(commands.Cog):
             )
             await ctx.send(embed=embed)
         
+    async def send_loading(self, send, member, item, text: str) -> None:
+        """Reply `text` through `send` for an item just played. For an episode played with shuffle on,
+        it comes with a button to turn shuffle off, when that makes another episode play next."""
+        view = None
+        try:
+            up_next = await asyncio.to_thread(self._episode_cut_off_by_shuffle, item)
+            if up_next:
+                view = ShuffleOffView(self, member.id, text, up_next)
+        except Exception:
+            logger.exception("Checking shuffle for the episode failed")
+        if view is None:
+            await send(text)
+        else:
+            view.message = await send(f"{text}\n🔀 Shuffle is on, so a random title plays after this episode.", view=view)
+
+    def _episode_cut_off_by_shuffle(self, item) -> str | None:
+        """Name of the same series' episode right after `item` in the playlist, if shuffle would skip it. Blocking."""
+        show = sticky_tracks.show_key(item.get('uri') or item.get('name'))
+        if not show or not self.vlc.get_shuffle_state():
+            return None
+        playlist = self.vlc.get_playlist()
+        leaves = playlist.findall('.//leaf') if playlist is not None else []
+        for leaf, following in zip(leaves, leaves[1:]):
+            if leaf.get('id') == item.get('id'):
+                if sticky_tracks.show_key(following.get('uri') or following.get('name')) == show:
+                    return MediaUtils.clean_filename_for_display(following.get('name') or '', max_length=120)
+                return None
+        return None
+
     def _viewers_present(self, state: str) -> bool:
         """Someone is watching: in the voice room, or without one configured, VLC isn't stopped."""
         channel = self.bot.get_channel(Config.VOICE_JOIN_CHANNEL_ID)
@@ -2328,7 +2396,7 @@ class PlaybackCommands(commands.Cog):
             if self.vlc.play_item(item_id):
                 self._seat_playback_owner(ctx.author, item_id)
                 logger.info(f"Loading playlist item #{number}")
-                await ctx.send(f'Loading item #{number}...')
+                await self.send_loading(ctx.send, ctx.author, item, f'Loading item #{number}...')
                 await asyncio.sleep(3)  # Give VLC time to load and start playing the file
                 
                 status = self.vlc.get_status()
