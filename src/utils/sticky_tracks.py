@@ -10,6 +10,7 @@ OFF = "off"  # A subtitle choice of no subtitles
 # "Show - 05", "Show - 05v2", "Show E05", "Show Episode 5", "Show S21E1084": anime numbering
 # that parse_tv_filename doesn't read as an episode
 _EPISODE = re.compile(r"(?i)^(?P<title>.+?)\s*(?:\s-\s*|\bS(?P<season>\d{1,2})\s*E|\bE(?:p(?:isode)?)?[\s.]*)(?P<episode>\d{1,4})(?:v\d)?\b(?!p)")
+_SEASON_FOLDER = re.compile(r"(?i)^(?:(?:season|series|s)[\s._-]*(\d{1,2})|specials?)$")
 # Tracks that share a language with the real one but aren't a substitute for it
 _PARTIAL = re.compile(r"(?i)\b(signs?|songs?|forced|commentary|s&s)\b")
 
@@ -29,6 +30,27 @@ def parse_episode(raw: str | None) -> tuple | None:
         year = int(year[1]) if year else None
     title = " ".join((title or "").split())
     return (title, season, episode, year) if title else None
+
+
+def season_folder(uri: str | None) -> tuple | None:
+    """(series folder, season) for a file in ".../Show/Season 02/", season 0 for specials; None elsewhere."""
+    folders = unquote(uri or "").replace("\\", "/").split("/")[:-1]
+    found = _SEASON_FOLDER.match(folders[-1].strip()) if folders else None
+    return (folders[-2] if len(folders) > 1 else "", int(found[1] or 0)) if found else None
+
+
+def sure_episode(name: str | None, uri: str | None = None) -> tuple | None:
+    """parse_episode() for a file that's certainly an episode: S01E02, a Season folder, or a name ending
+    in anime numbering ("Show - 05"). None for "Halloween - 20 Years Later (1998)" or "Rocky - 2"."""
+    for raw in filter(None, (name, uri)):
+        found = parse_episode(raw)
+        base = re.sub(r"(?i)\.(mkv|mp4|avi|mov|m4v|ts|m2ts|wmv|flv|webm)$", "", os.path.basename(unquote(raw)))
+        # Without tags like "(1080p)" at the end; a year there means a movie
+        bare = re.sub(r"(?:\s*\((?!(?:19|20)\d{2}\))[^()]*\))+$", "", MediaUtils._strip_brackets(base).strip())
+        ending = re.search(r"\b(?!(?:19|20)\d{2}\b)\d{2,4}(?:v\d)?$", bare)
+        if found and (ending or season_folder(uri) or MediaUtils.parse_tv_filename(base)[2]):
+            return found
+    return None
 
 
 def show_key(raw: str | None) -> str | None:

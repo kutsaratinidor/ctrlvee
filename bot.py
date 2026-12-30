@@ -1051,39 +1051,11 @@ def _lookup_season_embed(paths: list, season_num: int, season_parent: str | None
     return None
 
 
-def _lookup_single_embed(fname: str, tv: tuple, has_explicit_episode: bool):
-    """(embed, is_movie) for one file: an explicit episode prefers TV; otherwise the
-    better-scoring of the movie and TV matches. Falls back to a TV lookup by the movie title."""
-    tv_title, tv_season, _, tv_year = tv
-    clean_title, year = MediaUtils.parse_movie_filename(fname)
-    logger.info(f"Announcement single parse (Movie): title='{clean_title}' year={year} from '{fname}'")
-    if has_explicit_episode:
-        if tv_title:
-            embed = tmdb_service.get_tv_metadata(tv_title, tv_season, tv_year)
-        elif clean_title:
-            embed = tmdb_service.get_movie_metadata(clean_title, year, file_path=fname)
-            if embed:
-                return embed, True
-        else:
-            embed = None
-    else:
-        movie_embed, movie_score = None, 0.0
-        tv_embed, tv_score = None, 0.0
-        if clean_title:
-            movie_embed = tmdb_service.get_movie_metadata(clean_title, year, file_path=fname)
-            movie_score = getattr(tmdb_service, '_last_match_score', 0.0)
-            logger.info(f"Movie lookup score: {movie_score:.1f}")
-        if tv_title:
-            tv_embed = tmdb_service.get_tv_metadata(tv_title, tv_season, tv_year)
-            tv_score = getattr(tmdb_service, '_last_match_score', 0.0)
-            logger.info(f"TV lookup score: {tv_score:.1f}")
-        if movie_embed and not (tv_embed and tv_score > movie_score):
-            logger.info(f"Chose movie (score {movie_score:.1f}) over TV (score {tv_score:.1f})")
-            return movie_embed, True
-        embed = tv_embed
-    if not embed and clean_title:
-        embed = tmdb_service.get_tv_metadata(clean_title)
-    return embed, False
+def _lookup_single_embed(path: str):
+    """(embed, is_movie) for one added file, matched the way Now Playing is."""
+    fname = os.path.basename(path)
+    logger.info(f"Announcement single lookup for '{fname}'")
+    return tmdb_service.lookup_media_embed(fname, path)
 
 
 def _media_added_embed(paths: list, is_initial: bool, max_items: int) -> discord.Embed | None:
@@ -1140,7 +1112,7 @@ def _media_added_embed(paths: list, is_initial: bool, max_items: int) -> discord
                 logger.info("Single TV episode announcement suppressed by rule (set SUPPRESS_SINGLE_TV=false to send)")
                 return None
             if not is_initial:
-                tmdb_embed, is_movie = _lookup_single_embed(fname, tv, has_explicit_episode)
+                tmdb_embed, is_movie = _lookup_single_embed(path)
         except Exception as e:
             logger.error(f"Error preparing TMDB embed for announcement: {e}")
             tmdb_embed = None

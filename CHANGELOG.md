@@ -1,3 +1,11 @@
+## 1.44.1 - 2026-12-30
+
+### Fixed
+- **Anime matched to the wrong title**: files numbered like `Show 2 - 22` were looked up as movies, and a `Season 02` folder was then searched as if it were a title, so an anime could show up as a football season review. They are now matched as episodes, also without the season number at the end of the title or by the series folder. Now Playing shows the episode number too.
+- **Anime counted as movies in Wrapped and stats**: those files now count as episodes of their show. Hours already recorded move to the show at the next start, and wrong posters are looked up again. The stats files are first copied to `watch_stats*.before-1.44.1.json`.
+- Folders like `Movies` or `Anime` are no longer searched as movie titles.
+- `!status` and new-media posts pick between a movie and a series the way Now Playing does.
+
 ## 1.44.0 - 2026-12-30
 
 ### Added

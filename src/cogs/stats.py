@@ -1,6 +1,7 @@
 import asyncio
 import io
 import logging
+import re
 import time
 from collections import Counter
 from datetime import date, datetime, timedelta, time as dtime
@@ -12,6 +13,7 @@ from discord.ext import commands, tasks
 
 from ..config import Config
 from ..utils.media_utils import MediaUtils
+from ..utils.sticky_tracks import season_folder, sure_episode
 from ..services.stats_service import POSTER_RETRY_SECONDS
 from .scheduler import PH_TZ, _title_key
 
@@ -20,6 +22,17 @@ logger = logging.getLogger(__name__)
 # ponytail: a 30s tick against 60s buckets misses minutes above 2x speed, so a title
 # played faster can't reach "finished"; mark the whole span between ticks if that matters.
 TICK_SECONDS = 30
+
+
+def _anime_episode(raw: str) -> tuple | None:
+    """(show, season or None, episode, year) for a file numbered like "Show 2 - 22", which
+    parse_tv_filename doesn't read; None for anything else."""
+    found = None if MediaUtils.parse_tv_filename(raw)[2] else sure_episode(raw, raw)
+    if not found:
+        return None
+    show, season, episode, year = found
+    folder = season_folder(raw)
+    return show, folder[1] if season is None and folder else season, episode, year
 
 
 def stats_title_key(item) -> str | None:
@@ -32,6 +45,10 @@ def stats_title_key(item) -> str | None:
     if not key:
         return None
     title, year = key
+    anime = _anime_episode(unquote(raw))
+    if anime:
+        show, season, episode, year = anime
+        return f"{' '.join(re.findall(r'[^\W_]+', show.lower()))} s{season or 0:02d}e{episode:02d}|{year or ''}"
     _, season, episode, _ = MediaUtils.parse_tv_filename(unquote(raw))
     if episode and not MediaUtils.parse_tv_filename(title)[2]:
         # "Show (2024) - S02E03": the movie title stops at the year, before the episode
@@ -55,6 +72,24 @@ def _set_aside_merged_shows(stats) -> None:
         logger.info(f"Set aside {moved} old entries that counted a whole show as one movie")
 
 
+def _refile_anime(stats) -> None:
+    """Until 1.44.1 files numbered like "Show 2 - 22" counted as movies: move them to their show."""
+    entries = [*stats.titles["info"].items()]
+    entries += [(e["key"], e) for e in [*stats.recent, *(h for titles in stats.history.values() for h in titles)]]
+    moves = {}
+    for key, entry in entries:
+        old = _title_key(entry["uri"]) if entry.get("uri") and not key.startswith("tv|") else None
+        if not old or key != f"{old[0]}|{old[1] or ''}" or not _anime_episode(unquote(entry["uri"])):
+            continue
+        new, name, label = view_info(entry)
+        # "frieren 05" was one episode, but "saiki kusuo no psi nan 2" was all of them together
+        single = re.search(rf"\b0*{int(label.split('E')[1])}(v\d)?$", old[0])
+        moves[key] = (new, name, label, stats_title_key(entry) if single else None)
+    if moves:
+        stats.refile(moves)
+        logger.info(f"Moved {len(moves)} anime entries that counted as movies to their shows")
+
+
 def view_info(item):
     """(key, name, episode label) for the recently viewed list. Episodes of one show
     and season share an entry, so a binge doesn't push everything else off the list."""
@@ -62,6 +97,11 @@ def view_info(item):
     tv_title, season, episode, _ = MediaUtils.parse_tv_filename(raw)
     if tv_title and episode:
         return f"tv|{tv_title.lower()}|{season}", tv_title, f"S{int(season or 0):02d}E{int(episode):02d}"
+    anime = _anime_episode(raw)
+    if anime:
+        show, season, episode, _ = anime
+        label = f"E{episode:02d}" if season is None else f"S{season:02d}E{episode:02d}"
+        return f"tv|{show.lower()}|{season}", show, label
     title, year = MediaUtils.parse_movie_filename(raw)
     return stats_title_key(item), f"{title} ({year})" if year else (title or raw), None
 
@@ -602,7 +642,8 @@ class StatsCommands(commands.Cog):
         self.vlc = vlc
         self.stats = stats
         if stats is not None:
-            _set_aside_merged_shows(stats)
+            _refile_anime(stats)
+            _set_aside_merged_shows(stats)  # also drops the ladder keys that stood for a whole anime season
         self.tmdb = tmdb
         self.genres = genres
         self._empty_since = None  # monotonic time the room last went watcher-free

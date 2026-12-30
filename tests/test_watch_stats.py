@@ -161,6 +161,7 @@ def main():
         assert stats_title_key(_leaf(name)) == key, name
         assert (StatsService._key_view(key)[0] == view_info(_leaf(name))[0]), name
     check_merged_shows()
+    check_refiled_anime()
     print("ok")
 
 
@@ -187,6 +188,59 @@ def check_merged_shows():
         assert bob["set_aside"]["progress"] == {"dark matter|2024": list(range(9))}
         assert bob["set_aside"]["seconds"] == {"dark matter|2024": {"": 540}} and ann["seconds"] == 9000
         with mock.patch.object(stats, "save") as save:
+            StatsCommands(mock.Mock(), mock.Mock(), stats)
+        assert not save.called
+
+
+def check_refiled_anime():
+    """Anime numbered "Show 2 - 22" that counted as movies moves to its show, once, with its hours."""
+    def leaf(name, folder="/x"):
+        return {"name": name, "uri": f"file://{folder}/{name}".replace(" ", "%20")}
+    saiki = [leaf(f"Saiki Kusuo no Psi-nan 2 - {n}.mkv", "/Saiki/Season 02") for n in (21, 22)]
+    frieren = [leaf(f"[Grp] Frieren - {n:02d} (1080p).mkv") for n in (4, 5)]
+    assert view_info(saiki[1]) == ("tv|saiki kusuo no psi-nan 2|2", "Saiki Kusuo no Psi-nan 2", "S02E22")
+    assert view_info(frieren[1]) == ("tv|frieren|None", "Frieren", "E05") and stats_title_key(frieren[1]) == "frieren s00e05|"
+    assert stats_title_key(saiki[0]) != stats_title_key(saiki[1])
+    long = stats_title_key(leaf("One Piece - 1084.mkv"))
+    assert long == "one piece s00e1084|" and StatsService._key_view(long)[2] == "S00E1084"
+    for movie in ("Heat (1995).mkv", "Halloween - 20 Years Later (1998).mkv", "Blade Runner 2049 (2017).mkv"):
+        assert not view_info(leaf(movie))[0].startswith("tv|") and " s0" not in stats_title_key(leaf(movie)), movie
+
+    with tempfile.TemporaryDirectory() as tmp:
+        stats = StatsService(os.path.join(tmp, "stats.json"))
+        old = {"saiki kusuo no psi nan 2|": saiki[1], "frieren 04|": frieren[0], "frieren 05|": frieren[1], "heat|1995": leaf("Heat (1995).mkv")}
+        for month in (11, 12):
+            for key, item in old.items():
+                for _ in range(2):  # the uri and poster are copied on the next tick
+                    entry = stats.record_view(key, key.title(), None, {1: "Ann", 2: "Bob"}, 600, datetime(2026, month, 1))
+                    entry.update(uri=item["uri"], title="Chelsea FC", poster="https://wrong", poster_checked=1)
+        stats.users = {
+            "1": {"name": "Ann", "seconds": 9600, "days": {"2026-12-01": 9600}, "finished": list(old), "progress": {}, "finished_on": {k: "2026-12-01" for k in old}},
+            "2": {"name": "Bob", "seconds": 9600, "days": {"2026-12-01": 9600}, "finished": [], "progress": {k: list(range(9)) for k in old}},
+        }
+        stats.save()
+        before = {u: sum(sum(m.values()) for m in t.values()) for u, t in stats.titles["seconds"].items()}
+        StatsCommands(mock.Mock(), mock.Mock(), stats)
+        stats = StatsService(stats.path)
+
+        shows = {"tv|saiki kusuo no psi-nan 2|2", "tv|frieren|None"}
+        assert set(stats.titles["info"]) == {*shows, "heat|1995"} == {e["key"] for e in stats.recent} == {h["key"] for h in stats.history["1"]}
+        assert {u: sum(sum(m.values()) for m in t.values()) for u, t in stats.titles["seconds"].items()} == before
+        assert stats.titles["seconds"]["1"]["tv|frieren|None"] == {"2026-11": 2400, "2026-12": 2400}
+        assert next(h for h in stats.history["2"] if h["key"] == "tv|frieren|None")["seconds"] == 4800
+        assert next(e for e in stats.recent if e["key"] == "tv|frieren|None")["viewers"]["2"]["seconds"] == 4800
+        for entry in (*stats.recent, *stats.history["1"], *({"key": k, **i} for k, i in stats.titles["info"].items())):
+            assert ("poster" in entry) == (entry["key"] == "heat|1995"), entry
+        # One episode keeps being finished; the key all of Saiki's episodes shared can't say which was
+        assert set(stats.users["1"]["finished"]) == {"frieren s00e04|", "frieren s00e05|", "heat|1995"} == set(stats.users["2"]["progress"])
+        for period in ("", "2026"):
+            data = stats.server_wrapped(period)
+            assert [e["key"] for e in data["top_movies"]] == ["heat|1995"] and {e["key"] for e in data["top_shows"]} == shows
+        assert stats.wrapped(1)["seconds"] == 9600 and data["movies"] == {"heat|1995"}
+
+        with open(os.path.join(tmp, "stats_titles.before-1.44.1.json"), encoding="utf-8") as f:
+            assert "frieren 05|" in json.load(f)["info"]
+        with mock.patch.object(stats, "save") as save:  # nothing left to move
             StatsCommands(mock.Mock(), mock.Mock(), stats)
         assert not save.called
 

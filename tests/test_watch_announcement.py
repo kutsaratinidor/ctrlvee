@@ -20,6 +20,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import discord  # noqa: E402
+from src.services.tmdb_service import TMDBService  # noqa: E402
 from src.utils.media_utils import MediaUtils  # noqa: E402
 
 HELPERS = {'_format_bytes', '_detect_season', '_announce_list_line', '_lookup_season_embed',
@@ -27,7 +28,7 @@ HELPERS = {'_format_bytes', '_detect_season', '_announce_list_line', '_lookup_se
            '_build_watch_announcement_embed'}
 
 
-class FakeTMDB:
+class FakeTMDB(TMDBService):
     def __init__(self, movies=None, tv=None):
         self.movies, self.tv, self.calls, self._last_match_score = movies or {}, tv or {}, [], 0.0
 
@@ -91,7 +92,7 @@ def main():
     movie = mk('Movies/Dune Part Two (2024) {edition-IMAX}/Dune.Part.Two.2024.{edition-IMAX}.mkv')
     ambiguous = mk('Movies/Fargo (1996)/Fargo.1996.mkv')
     episode = mk('TV/Fargo/Season 1/Fargo.S01E03.mkv')
-    tv_db = {'Some Show': ('A show.', 90.0), 'Fargo': ('TV Fargo.', 80.0)}
+    tv_db = {'Some Show': ('A show.', 90.0), 'Fargo': ('TV Fargo.', 85.0)}
     movie_db = {'Dune Part Two': ('Paul goes to war.', 95.0), 'Fargo': ('Movie Fargo.', 70.0)}
 
     # Batch with a season match -> TMDB season embed named after the folder above "Season 2"
@@ -118,7 +119,7 @@ def main():
     assert [c[0] for c in tmdb.calls] == ['movie', 'tv'], tmdb.calls
     assert e['title'] == '✨ New Media Added: Dune Part Two' and fields(e) == ['Edition', 'File Size', 'Playback']
 
-    # No episode marker -> the better-scoring of movie vs TV wins
+    # No episode marker -> the movie, unless TV scores over 10 higher
     assert build([ambiguous], FakeTMDB(movie_db, tv_db))['description'].endswith('TV Fargo.')
     assert build([ambiguous], FakeTMDB(movie_db, {}))['description'].endswith('Movie Fargo.')
 

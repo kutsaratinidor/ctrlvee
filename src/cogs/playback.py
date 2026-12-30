@@ -479,6 +479,15 @@ class PlaybackCommands(commands.Cog):
         except Exception as e:
             self.logger.debug(f"Voice channel status update failed: {e}")
 
+    @staticmethod
+    def _episode_label(name: str, uri: str | None) -> str | None:
+        """"S01E02", or "E22" when the file doesn't name the season; None for movies."""
+        found = sticky_tracks.sure_episode(name, uri)
+        if not found:
+            return None
+        _, season, episode, _ = found
+        return f"S{season:02d}E{episode:02d}" if season is not None else f"E{episode:02d}"
+
     async def _announce_now_playing(self, origin: str, item: ET.Element | None, position: int | None):
         """Unified Now Playing announcer with cooldown and de-duplication.
 
@@ -518,8 +527,7 @@ class PlaybackCommands(commands.Cog):
             try:
                 _, tv_season, tv_episode, _ = MediaUtils.parse_tv_filename(metadata_name)
                 edition_tag = MediaUtils.extract_edition_tag(metadata_name)
-                if tv_season and tv_episode:
-                    episode_label = f"S{int(tv_season):02d}E{int(tv_episode):02d}"
+                episode_label = self._episode_label(metadata_name, uri)
                 
                 # Detect if there's an explicit episode marker
                 has_explicit_episode = bool(tv_episode) or bool(re.search(r"(?i)(s\d{1,2}e\d{1,2}|\d{1,2}x\d{1,2})", metadata_name))
@@ -2069,50 +2077,14 @@ class PlaybackCommands(commands.Cog):
                 is_movie_embed = False
                 episode_label = None
                 clean_title, year = MediaUtils.parse_movie_filename(parse_name or metadata_name or item_name)
-                tv_title, tv_season, tv_episode, tv_year = MediaUtils.parse_tv_filename(parse_name or metadata_name or item_name)
-                if tv_season and tv_episode:
-                    episode_label = f"S{int(tv_season):02d}E{int(tv_episode):02d}"
+                _, tv_season, tv_episode, _ = MediaUtils.parse_tv_filename(parse_name or metadata_name or item_name)
+                episode_label = self._episode_label(parse_name or metadata_name or item_name, item_uri)
                 
                 # Detect if there's an explicit episode marker
                 has_explicit_episode = bool(tv_episode) or bool(re.search(r"(?i)(s\d{1,2}e\d{1,2}|\d{1,2}x\d{1,2})", parse_name or metadata_name or item_name or ''))
                 
-                def look_up():
-                    """(embed, is_movie) from TMDB. Blocking."""
-                    tmdb_embed, is_movie_embed = None, False
-                    if has_explicit_episode and tv_title:
-                        # Has explicit episode: prefer TV
-                        tmdb_embed = self.tmdb.get_tv_metadata(tv_title, tv_season, tv_year)
-                    else:
-                        # No explicit episode: try both and compare scores
-                        movie_embed = None
-                        tv_embed = None
-                        movie_score = 0.0
-                        tv_score = 0.0
-                    
-                        if clean_title:
-                            movie_embed = self.tmdb.get_movie_metadata(clean_title, year, file_path=item_uri)
-                            movie_score = getattr(self.tmdb, '_last_match_score', 0.0)
-                    
-                        if tv_title:
-                            tv_embed = self.tmdb.get_tv_metadata(tv_title, tv_season, tv_year)
-                            tv_score = getattr(self.tmdb, '_last_match_score', 0.0)
-                    
-                        # Choose the better match
-                        if tv_embed and movie_embed:
-                            tmdb_embed = tv_embed if tv_score > movie_score else movie_embed
-                            is_movie_embed = (tmdb_embed == movie_embed)
-                        elif tv_embed:
-                            tmdb_embed = tv_embed
-                        elif movie_embed:
-                            tmdb_embed = movie_embed
-                            is_movie_embed = True
-                        else:
-                            # Fallback: try generic TV lookup
-                            if clean_title:
-                                tmdb_embed = self.tmdb.get_tv_metadata(clean_title)
-                    return tmdb_embed, is_movie_embed
-
-                tmdb_embed, is_movie_embed = await asyncio.to_thread(look_up)
+                tmdb_embed, is_movie_embed = await asyncio.to_thread(
+                    self.tmdb.lookup_media_embed, parse_name or metadata_name or item_name, item_uri)
 
             if tmdb_embed:
                 # Use the rich embed from TMDB

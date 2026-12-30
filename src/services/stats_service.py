@@ -1,6 +1,8 @@
 import json
 import logging
 import os
+import re
+import shutil
 import time
 from collections import Counter
 from datetime import date, datetime
@@ -135,6 +137,9 @@ class StatsService:
         show, season, episode, _ = MediaUtils.parse_tv_filename(title)
         if show and episode:
             return f"tv|{show.lower()}|{season}", show.title(), f"S{int(season or 0):02d}E{int(episode):02d}"
+        long = re.fullmatch(r"(.+) s(\d+)e(\d{3,})", title)  # "one piece s00e1084"
+        if long:
+            return f"tv|{long[1]}|{int(long[2])}", long[1].title(), f"S{long[2]}E{long[3]}"
         name = title.title()
         return stats_key, f"{name} ({year})" if year else name, None
 
@@ -277,6 +282,56 @@ class StatsService:
         if moved:
             self.save()
         return moved
+
+    def refile(self, moves: dict) -> None:
+        """Move titles that were filed as movies to their show: {old key: (show key, name, episode label,
+        new ladder key or None)}. Hours add up; posters are looked up again. The files are copied first."""
+        for path in (self.path, self.recent_path, self.history_path, self.titles_path):
+            backup = f"{os.path.splitext(path)[0]}.before-1.44.1.json"
+            if os.path.exists(path) and not os.path.exists(backup):
+                shutil.copy2(path, backup)
+
+        def moved(entry: dict, key: str) -> dict:
+            new, name, episode, _ = moves[key]
+            kept = {k: v for k, v in entry.items() if k not in ("title", "url", "poster", "poster_checked")}
+            return {**kept, **({"key": new} if "key" in entry else {}), "name": name, "episode": episode}
+
+        def merged(entries: list, add) -> list:
+            """Newest first, as given: a show's newest entry stays and the others add to it."""
+            shows = {}
+            for entry in entries:
+                entry = moved(entry, entry["key"]) if entry["key"] in moves else entry
+                if entry["key"] in shows:
+                    add(shows[entry["key"]], entry)
+                else:
+                    shows[entry["key"]] = entry
+            return list(shows.values())
+
+        def add_history(show, entry):
+            show["seconds"] += entry["seconds"]
+
+        def add_recent(show, entry):
+            for user_id, viewer in entry["viewers"].items():
+                show["viewers"].setdefault(user_id, {**viewer, "seconds": 0})["seconds"] += viewer["seconds"]
+
+        self.recent = merged(self.recent, add_recent)
+        self.history = {user_id: merged(entries, add_history) for user_id, entries in self.history.items()}
+        info = self.titles["info"]
+        for key in [k for k in info if k in moves]:
+            old = info.pop(key)
+            info.setdefault(moves[key][0], moved(old, key))
+        for titles in self.titles["seconds"].values():
+            for key in [k for k in titles if k in moves]:
+                show = titles.setdefault(moves[key][0], {})
+                for month, seconds in titles.pop(key).items():
+                    show[month] = show.get(month, 0) + seconds
+        ladder = {key: move[3] for key, move in moves.items() if move[3]}
+        for user in self.users.values():
+            user["finished"] = list(dict.fromkeys(ladder.get(k, k) for k in user["finished"]))
+            for field in ("progress", "finished_on"):
+                if field in user:
+                    user[field] = {ladder.get(k, k): v for k, v in user[field].items()}
+        self.save()
 
     def _titles(self, user_id: str) -> tuple[set, set]:
         """(finished, unfinished) ladder keys, all-time. Titles seen for under

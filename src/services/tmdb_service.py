@@ -5,6 +5,7 @@ import threading
 import discord
 import tmdbsimple as tmdb
 from urllib.parse import unquote
+from ..utils import sticky_tracks
 
 tmdb.REQUESTS_TIMEOUT = 10  # The library waits forever by default
 
@@ -272,7 +273,7 @@ class TMDBService:
     def lookup_media_embed(self, name: str, uri: str | None = None) -> tuple:
         """(embed, is_movie) for a playlist file, picked the way Now Playing does.
 
-        An explicit episode marker (S01E02 / 1x02) goes straight to TV. Otherwise both
+        An episode (S01E02, 1x02, or "Show - 05" as anime is numbered) goes to TV. Otherwise both
         movie and TV are looked up and the movie wins unless TV scores over 10 points
         higher, with a plain TV
         lookup by the movie title as the last resort.
@@ -281,8 +282,12 @@ class TMDBService:
         title, year = MediaUtils.parse_movie_filename(name)
         tv_title, tv_season, tv_episode, tv_year = MediaUtils.parse_tv_filename(name)
         has_explicit_episode = bool(tv_episode) or bool(re.search(r"(?i)(s\d{1,2}e\d{1,2}|\d{1,2}x\d{1,2})", name))
-        if has_explicit_episode and tv_title:
-            return self.get_tv_metadata(tv_title, tv_season, tv_year), False
+        episode = sticky_tracks.sure_episode(name, uri)
+        if episode or (has_explicit_episode and tv_title):
+            series, season, _, series_year = episode or (tv_title, tv_season, tv_episode, tv_year)
+            embed = self._find_series(series, season, series_year, uri)
+            if embed or has_explicit_episode:
+                return embed, False
 
         movie_embed, movie_score = None, 0.0
         tv_embed, tv_score = None, 0.0
@@ -303,6 +308,27 @@ class TMDBService:
         if movie_embed:
             return movie_embed, True
         return (self.get_tv_metadata(title) if title else None), False
+
+    def _find_series(self, title: str, season: int | None, year: int | None, uri: str | None):
+        """TV embed for an episode: by its title, else without the season number anime titles end in
+        ("Saiki Kusuo no Psi-nan 2"), else by the series folder above "Season 02"."""
+        folder, folder_season = sticky_tracks.season_folder(uri) or ("", None)
+        tries = [(title, folder_season if season is None else season, year)]
+        numbered = re.search(r"(?i)^(.*\w.*?)\s+(?:season\s*|s)?([2-9])(?:nd\s+season|rd\s+season|th\s+season)?$", title)
+        if numbered:  # Only after the full title, which may really end in a number
+            tries.append((numbered[1], int(numbered[2]) if season is None else season, year))
+        if folder:
+            from ..utils.media_utils import MediaUtils
+            name, folder_year = MediaUtils.parse_movie_filename(folder)
+            tries.append((name, folder_season if season is None else season, folder_year))
+        tried = set()
+        for name, number, aired in tries:
+            if name and name.lower() not in tried:
+                tried.add(name.lower())
+                embed = self.get_tv_metadata(name, number, aired)
+                if embed:
+                    return embed
+        return None
 
     def get_movie_metadata(self, title: str, year: int | None = None, file_path: str | None = None):
         """Get movie metadata from TMDB.
@@ -359,7 +385,14 @@ class TMDBService:
                     if folder and folder not in ('.', '..', ''):
                         from ..utils.media_utils import MediaUtils
                         folder_title, folder_year = MediaUtils.parse_movie_filename(folder)
-                        if folder_title and folder_title.lower() not in {c[0].lower() for c in candidates}:
+                        # "Season 02", "Movies" or "Anime" isn't a title: without a year, the folder has
+                        # to share a word with the file
+                        def words(text):
+                            return set(re.findall(r"\w{3,}", text.lower()))
+                        named = folder_year or words(folder_title or '') & words(title)
+                        if sticky_tracks.season_folder(str(file_path)):
+                            named = False
+                        if folder_title and named and folder_title.lower() not in {c[0].lower() for c in candidates}:
                             candidates.append((folder_title, folder_year))
                 except Exception as e:
                     self.logger.debug(f"Folder fallback extraction failed for file_path={file_path!r}: {e}")
