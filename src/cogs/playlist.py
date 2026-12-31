@@ -1,5 +1,6 @@
 from typing import Optional, List, Tuple
 import asyncio
+import functools
 import math
 import random
 import time
@@ -220,11 +221,16 @@ def _picker_options(results) -> List[discord.SelectOption]:
     ]
 
 
+def bold_name(item) -> str:
+    return f"**{discord.utils.escape_markdown(MediaUtils.clean_filename_for_display(item.get('name', ''), max_length=120))}**"
+
+
 class PlaySearchView(discord.ui.View):
     """Picker for play-search (and genre lists) when multiple results match."""
 
-    def __init__(self, cog, requester_id: int, results: List[Tuple[int, dict]]):
+    def __init__(self, cog, requester_id: int, query: str, results: List[Tuple[int, dict]]):
         super().__init__(timeout=120)
+        self.query = query
         self.cog = cog
         self.requester_id = requester_id
         self.message = None
@@ -234,21 +240,25 @@ class PlaySearchView(discord.ui.View):
         select.callback = self._on_select
         self.add_item(select)
 
-        cancel = discord.ui.Button(label='✕ Cancel', style=discord.ButtonStyle.danger)
+        cancel = discord.ui.Button(label='✕ Cancel', style=discord.ButtonStyle.secondary)
         cancel.callback = self._on_cancel
         self.add_item(cancel)
 
-    def _disable_all(self) -> None:
-        """Disable every child (select + buttons) so the picker becomes inert."""
-        for child in self.children:
-            child.disabled = True
+    cancelled_text = 'Search cancelled.'
+
+    def _ended(self, text: str) -> dict:
+        """Message edit() arguments that put `text` in place of the picker."""
+        return {"content": text, "embed": None, "view": None}
+
+    def expired_text(self) -> str:
+        return f"Search for *{discord.utils.escape_markdown(self.query[:100])}* expired. Search again to pick a title."
 
     async def _on_cancel(self, interaction: discord.Interaction):
         if interaction.user.id != self.requester_id:
             await interaction.response.send_message('That picker belongs to someone else.', ephemeral=True)
             return
-        self._disable_all()
-        await interaction.response.edit_message(content='Playback selection cancelled.', embed=None, view=self)
+        self.stop()
+        await interaction.response.edit_message(**self._ended(self.cancelled_text))
 
     async def _picked(self, interaction: discord.Interaction):
         """(playlist number, item) chosen in a select, or None (someone else's picker, or stale)."""
@@ -267,51 +277,58 @@ class PlaySearchView(discord.ui.View):
             await self._play(interaction, *pair)
 
     async def _play(self, interaction: discord.Interaction, playlist_num: int, item):
+        """Play the pick, with the picker's message turning into the result. It says so before
+        anything that waits on VLC or on the schedule prompt."""
+        embeds = interaction.message.embeds
+        await interaction.response.edit_message(**self._ended(f'Loading {bold_name(item)}…'))
+        problem = 'Could not play the selected item.'
+        try:
+            problem = await self._start(interaction, item)
+        finally:
+            if problem is not None:  # Not playing: the picker comes back
+                await interaction.edit_original_response(content=None, embeds=embeds, view=self)
+        if problem is not None:
+            if problem:
+                await interaction.followup.send(problem, ephemeral=True)
+            return
+
+        self.stop()
+        text = f'Playing {bold_name(item)}'
+        update = functools.partial(self._show_result, interaction)
+        playback_cog = self.cog.bot.get_cog('PlaybackCommands')
+        if not playback_cog:
+            await update(text)
+            return
+        await playback_cog.send_loading(update, interaction.user, item, text)
+        try:
+            await playback_cog._announce_now_playing('command', item, playlist_num)
+        except Exception:
+            logger.exception("Announcing the picked item failed")
+
+    async def _start(self, interaction: discord.Interaction, item) -> Optional[str]:
+        """Play `item`. None once it's playing, else why not ("" when they cancelled)."""
         playback_cog = self.cog.bot.get_cog('PlaybackCommands')
         if playback_cog:
-            ok, reason = playback_cog._playback_guard(interaction.user)
+            ok, reason = await asyncio.to_thread(playback_cog._playback_guard, interaction.user)
             if not ok:
-                await interaction.response.send_message(reason, ephemeral=True)
-                return
-
-        # The schedule check runs on the pick, against the picked item's runtime. Its prompt
-        # can wait on Continue/Cancel well past Discord's 3 s window, so defer first.
-        await interaction.response.defer()
-        if playback_cog and not await playback_cog._confirm_nearby_schedule(interaction.channel, interaction.user, item):
-            return
-
+                return reason
+            # The schedule check runs on the pick, against the picked item's runtime
+            if not await playback_cog._confirm_nearby_schedule(interaction.channel, interaction.user, item):
+                return ''
         item_id = item.get('id')
-        if not item_id or not self.cog.vlc.play_item(item_id):
-            await interaction.followup.send('Could not play the selected item.', ephemeral=True)
-            return
-
+        if not item_id or not await asyncio.to_thread(self.cog.vlc.play_item, item_id):
+            return 'Could not play the selected item.'
         if playback_cog:
             playback_cog._seat_playback_owner(interaction.user, item_id)
+        return None
 
-        pretty = MediaUtils.clean_filename_for_display(item.get('name', ''), max_length=120)
-        text = f'Loading item #{playlist_num}: {pretty}'
-        if playback_cog:
-            await playback_cog.send_loading(interaction.followup.send, interaction.user, item, text)
-        else:
-            await interaction.followup.send(text)
-
-        if playback_cog and hasattr(playback_cog, '_announce_now_playing'):
-            try:
-                await playback_cog._announce_now_playing('command', item, playlist_num)
-            except Exception:
-                pass
-
-        self._disable_all()
-        try:
-            await interaction.message.edit(view=self)
-        except Exception:
-            pass
+    async def _show_result(self, interaction: discord.Interaction, text: str, view=None):
+        return await interaction.edit_original_response(content=text, view=view)
 
     async def on_timeout(self):
-        self._disable_all()
         if self.message is not None:
             try:
-                await self.message.edit(view=self)
+                await self.message.edit(**self._ended(self.expired_text()))
             except Exception:
                 pass
 
@@ -322,7 +339,7 @@ class GenrePickerView(PlaySearchView):
     """A genre's movies a page at a time, with that page in the play picker."""
 
     def __init__(self, cog, requester_id: int, genre: str, results: List[Tuple[int, dict]]):
-        super().__init__(cog, requester_id, results[:GENRE_PAGE_SIZE])
+        super().__init__(cog, requester_id, genre, results[:GENRE_PAGE_SIZE])
         # Queue select goes right under the play select, so the buttons stay on the last row
         cancel = self.children[-1]
         self.remove_item(cancel)
@@ -351,6 +368,11 @@ class GenrePickerView(PlaySearchView):
             footer += f" · page {self.page + 1}/{self.pages}"
         embed.set_footer(text=footer + " · pick one below to play now or queue next")
         return embed
+
+    cancelled_text = 'Cancelled.'
+
+    def expired_text(self) -> str:
+        return f"The {discord.utils.escape_markdown(self.genre[:100])} list expired. Run the command again to pick a movie."
 
     async def _on_queue(self, interaction: discord.Interaction):
         """Queue the pick to play after the current item (same checks as !queue_next). The
@@ -402,6 +424,8 @@ class SuggestionView(GenrePickerView):
         self.notes = notes  # {playlist number: the other name it was found by}
         self.children[1].placeholder = 'Choose an item to queue next'
 
+    cancelled_text, expired_text = PlaySearchView.cancelled_text, PlaySearchView.expired_text
+
     def build_embed(self) -> discord.Embed:
         embed = super().build_embed()
         embed.title = "🔍 Did you mean…"
@@ -433,6 +457,12 @@ class RouletteView(GenrePickerView):
             button.callback = lambda i, a=action: self._act(i, a)
             self.add_item(button)
         self.add_item(cancel)
+
+    def _ended(self, text: str) -> dict:
+        return {"content": text, "view": None}  # The movie's card stays
+
+    def expired_text(self) -> str:
+        return "Roulette expired. Run the command again to spin."
 
     async def _act(self, interaction: discord.Interaction, action):
         if interaction.user.id != self.requester_id:
@@ -466,8 +496,6 @@ class RouletteView(GenrePickerView):
 
 
 class PlaylistCommands(commands.Cog):
-    # Cap for play-search pickers; the slash embed preview must match this.
-    SEARCH_PICKER_CAP = SEARCH_PICKER_CAP
     request_offer = None  # (user id, query) -> send() arguments offering a request, or None; set in bot.py
 
     def __init__(self, bot: commands.Bot, vlc_controller, tmdb_service, watch_service, genre_service=None):
@@ -766,9 +794,29 @@ class PlaylistCommands(commands.Cog):
 
         return pages
 
-    def make_play_search_view(self, requester_id: int, results: List[Tuple[int, dict]]) -> PlaySearchView:
-        """Create a slash-command picker; capping happens inside the view."""
-        return PlaySearchView(self, requester_id, results)
+    def play_search_reply(self, requester_id: int, query: str, results: List[Tuple[int, dict]]) -> dict:
+        """send() arguments for a play-search with several matches: the list and its picker."""
+        view = PlaySearchView(self, requester_id, query, results)
+        shown = view.results
+        embed = discord.Embed(
+            title="Play Search Results",
+            description=f"**{len(results)} matches** for *{discord.utils.escape_markdown(query[:100])}* — pick an item to play.",
+            color=discord.Color.blurple(),
+        )
+        lines = [f"`#{num}` {MediaUtils.clean_filename_for_display(item.get('name', ''), max_length=60)}" for num, item in shown]
+        # Names are capped at 60 chars, so a line is at most ~70: 12 lines fit a 1024-char field
+        # and the 25-option cap needs 3 fields at most, well under the 6000-char embed total.
+        for start in range(0, len(lines), 12):
+            embed.add_field(
+                name=f"Top {len(shown)} results" if start == 0 else "\u200b",
+                value="\n".join(lines[start:start + 12]),
+                inline=False,
+            )
+        if len(results) > len(shown):
+            embed.set_footer(text=f"Showing top {len(shown)} of {len(results)} — refine your query for more")
+        else:
+            embed.set_footer(text="Select an item from the dropdown below")
+        return {"embed": embed, "view": view}
 
     async def _play_and_report(self, ctx, item, playlist_num: int) -> bool:
         """Play an item and reply with its metadata embed. Returns True on success."""
@@ -779,7 +827,7 @@ class PlaylistCommands(commands.Cog):
 
         logger.info(f"Playing search result: {item.get('name')} (#{playlist_num})")
         playback_cog = self.bot.get_cog('PlaybackCommands')
-        text = f'Loading item #{playlist_num}...'
+        text = f'Playing {bold_name(item)}'
         if playback_cog:
             await playback_cog.send_loading(ctx.send, ctx.author, item, text)
         else:
@@ -797,11 +845,6 @@ class PlaylistCommands(commands.Cog):
                     pass
             movie_embed.set_footer(text=f"Now Playing #{playlist_num}")
             await ctx.send(embed=movie_embed)
-        else:
-            name = item.get('name', '')
-            icon = MediaUtils.get_media_icon(name)
-            basename = MediaUtils.clean_filename_for_display(name)
-            await ctx.send(f'Playing: {icon}`{playlist_num}` {basename}')
         return True
 
     async def _send_suggestions(self, ctx, query: str) -> bool:
@@ -886,52 +929,8 @@ class PlaylistCommands(commands.Cog):
                         playback_cog._seat_playback_owner(ctx.author, item.get('id'))
                 return
 
-            # Multiple results: show a numbered list and wait for the user to pick.
-            shown = results[:SEARCH_PICKER_CAP]
-            lines = []
-            for num, item in shown:
-                name = item.get('name', '')
-                icon = MediaUtils.get_media_icon(name)
-                basename = MediaUtils.clean_filename_for_display(name, max_length=60)
-                lines.append(f"{icon}`{num}` {basename}")
-
-            # Keep the message under Discord's 2000-char cap: 25 lines of ~70 chars plus this header
-            shown_query = query if len(query) <= 60 else query[:59] + "…"
-            header = f"**{len(results)} matches** for *{shown_query}* — reply with the number to play, or `cancel` to dismiss."
-            if len(results) > len(shown):
-                header += f" Showing top {len(shown)}; refine your query for more."
-            await ctx.send(header + "\n" + "\n".join(lines))
-
-            valid = {pair[0] for pair in shown}
-
-            def _is_valid_reply(m):
-                if m.author != ctx.author or m.channel != ctx.channel:
-                    return False
-                stripped = m.content.strip().lower()
-                return stripped == 'cancel' or (stripped.isdigit() and int(stripped) in valid)
-
-            try:
-                picked = await self.bot.wait_for('message', check=_is_valid_reply, timeout=60)
-            except asyncio.TimeoutError:
-                await ctx.send('Playback selection timed out — run the search again.')
-                return
-
-            if picked.content.strip().lower() == 'cancel':
-                await ctx.send('Playback selection cancelled.')
-                return
-
-            number = int(picked.content.strip())
-            _, item = next(p for p in shown if p[0] == number)
-
-            if playback_cog:
-                ok, reason = playback_cog._playback_guard(ctx.author)
-                if not ok:
-                    await ctx.send(reason)
-                    return
-
-            if await self._play_and_report(ctx, item, number):
-                if playback_cog:
-                    playback_cog._seat_playback_owner(ctx.author, item.get('id'))
+            reply = self.play_search_reply(ctx.author.id, query, results)
+            reply["view"].message = await ctx.send(**reply)
         except Exception as e:
             logger.error(f"Error in play_search: {e}")
             await ctx.send(f'Error searching and playing: {str(e)}')

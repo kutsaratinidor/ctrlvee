@@ -152,7 +152,7 @@ class ScheduleConfirmView(discord.ui.View):
 
 
 class ShuffleOffView(discord.ui.View):
-    """"Turn off shuffle" under the reply to whoever just played an episode. `text` is the reply
+    """"Play in order" (turns shuffle off) under the reply to whoever just played an episode. `text` is the reply
     without the suggestion, `up_next` what follows the episode once shuffle is off."""
 
     def __init__(self, cog, requester_id: int, text: str, up_next: str):
@@ -160,7 +160,7 @@ class ShuffleOffView(discord.ui.View):
         self.cog, self.requester_id, self.text, self.up_next = cog, requester_id, text, up_next
         self.message = None
 
-    @discord.ui.button(label="Turn off shuffle", emoji="🔀", style=discord.ButtonStyle.primary)
+    @discord.ui.button(label="Play in order", style=discord.ButtonStyle.primary)
     async def turn_off(self, interaction: discord.Interaction, button: discord.ui.Button):
         if interaction.user.id != self.requester_id:
             await interaction.response.send_message("Only the person who played this can use the button. `/playback shuffle` works too.", ephemeral=True)
@@ -169,8 +169,11 @@ class ShuffleOffView(discord.ui.View):
         if not ok:
             await interaction.response.send_message(reason, ephemeral=True)
             return
-        await interaction.response.defer()
+        button.label, button.disabled = "Turning off shuffle…", True
+        await interaction.response.edit_message(view=self)
         if not await asyncio.to_thread(self.cog.vlc.turn_off_shuffle):
+            button.label, button.disabled = "Play in order", False
+            await interaction.edit_original_response(view=self)
             await interaction.followup.send("Could not turn off shuffle. Try again in a moment.", ephemeral=True)
             return
         self.stop()
@@ -1173,11 +1176,16 @@ class PlaybackCommands(commands.Cog):
             await ctx.send(embed=embed)
         
     async def send_loading(self, send, member, item, text: str) -> None:
-        """Reply `text` through `send` for an item just played. For an episode played with shuffle on,
-        it comes with a button to turn shuffle off, when that makes another episode play next."""
+        """Reply `text` through `send` for an item just played, naming what's queued after it. With an
+        empty queue, an episode played with shuffle on comes with a button to turn shuffle off, when
+        that makes another episode play next."""
         view = None
         try:
-            up_next = await asyncio.to_thread(self._episode_cut_off_by_shuffle, item)
+            queued = self.vlc.get_next_queued_item()
+            if queued and str(queued["item_id"]) != str(item.get("id")):
+                name = MediaUtils.clean_filename_for_display(queued["item_name"], max_length=120)
+                text += f"\nUp next from the queue: **{name}**"
+            up_next = None if queued else await asyncio.to_thread(self._episode_cut_off_by_shuffle, item)
             if up_next:
                 view = ShuffleOffView(self, member.id, text, up_next)
         except Exception:
@@ -1185,7 +1193,7 @@ class PlaybackCommands(commands.Cog):
         if view is None:
             await send(text)
         else:
-            view.message = await send(f"{text}\n🔀 Shuffle is on, so a random title plays after this episode.", view=view)
+            view.message = await send(f"{text}\n🔀 Shuffle is on. Next in order: **{up_next}**", view=view)
 
     def _episode_cut_off_by_shuffle(self, item) -> str | None:
         """Name of the same series' episode right after `item` in the playlist, if shuffle would skip it. Blocking."""

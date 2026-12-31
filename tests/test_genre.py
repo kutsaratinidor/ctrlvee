@@ -270,7 +270,8 @@ def _interaction(user_id=1, values=None):
     return types.SimpleNamespace(
         user=types.SimpleNamespace(id=user_id), response=response, channel="chan",
         followup=types.SimpleNamespace(send=mock.AsyncMock()),
-        data={"values": values or []}, message=types.SimpleNamespace(edit=mock.AsyncMock()))
+        data={"values": values or []}, message=types.SimpleNamespace(edit=mock.AsyncMock(), embeds=["list"]),
+        edit_original_response=mock.AsyncMock())
 
 
 def _cog(playback):
@@ -323,9 +324,15 @@ def check_picker():
         pick = _interaction(values=["43"])
         await select.callback(pick)
         playback._confirm_nearby_schedule.assert_awaited_once_with("chan", pick.user, results[42][1])
-        pick.response.defer.assert_awaited_once()
         view.cog.vlc.play_item.assert_called_once_with("143")
-        assert pick.followup.send.call_args.args[0].startswith("Loading item #43")
+        # The picker's message says so before the checks, then becomes the result
+        assert pick.response.edit_message.call_args.kwargs == {"content": "Loading **Film 43 (2000)**…", "embed": None, "view": None}
+        pick.edit_original_response.assert_awaited_once_with(content="Playing **Film 43 (2000)**", view=None)
+        pick.followup.send.assert_not_awaited()
+        assert view.is_finished()
+        view = pl.GenrePickerView(view.cog, 1, "Drama", results)
+        await view._turn(_interaction(), -1)  # to the last page
+        select, queue = [c for c in view.children if isinstance(c, discord.ui.Select)]
 
         # Queueing: guard, schedule check from when it would start, queue; the picker stays open
         pick = _interaction(values=["41"])
@@ -348,16 +355,52 @@ def check_picker():
         playback = _playback(confirm=False)
         view = pl.GenrePickerView(_cog(playback), 1, "Drama", results[:3])
         assert not [c for c in view.children if isinstance(c, discord.ui.Button) and c.label in "◀️▶️"]
-        await next(c for c in view.children if isinstance(c, discord.ui.Select)).callback(_interaction(values=["2"]))
+        cancelled = _interaction(values=["2"])
+        await view.children[0].callback(cancelled)
         view.cog.vlc.play_item.assert_not_called()
+        cancelled.edit_original_response.assert_awaited_once_with(content=None, embeds=["list"], view=view)  # picker back
+        cancelled.followup.send.assert_not_awaited()
+        assert not view.is_finished()
+        # So does VLC refusing, or an error on the way, with a reason
+        playback._confirm_nearby_schedule.return_value, view.cog.vlc.play_item.return_value = True, None
+        refused = _interaction(values=["2"])
+        await view.children[0].callback(refused)
+        assert refused.edit_original_response.call_args.kwargs["view"] is view and "Could not play" in refused.followup.send.call_args.args[0]
+        playback._confirm_nearby_schedule.side_effect = RuntimeError("down")
+        broken = _interaction(values=["2"])
+        try:
+            await view.children[0].callback(broken)
+        except RuntimeError:
+            pass
+        assert broken.edit_original_response.call_args.kwargs["view"] is view
 
         # Outside the room: refused before any prompt
         playback = _playback(guard=(False, "You must be in **Room**"))
-        view = pl.PlaySearchView(_cog(playback), 1, results[:3])
+        view = pl.PlaySearchView(_cog(playback), 1, "fil*m", results[:3])
         denied = _interaction(values=["2"])
         await view.children[0].callback(denied)
         playback._confirm_nearby_schedule.assert_not_awaited()
-        assert "must be in" in denied.response.send_message.call_args.args[0]
+        assert "must be in" in denied.followup.send.call_args.args[0] and denied.followup.send.call_args.kwargs["ephemeral"]
+        assert denied.edit_original_response.call_args.kwargs["view"] is view
+
+        # Cancelled or expired, the message says so and the controls go
+        assert view.children[-1].style is discord.ButtonStyle.secondary
+        view.message = types.SimpleNamespace(edit=mock.AsyncMock())
+        await view.on_timeout()
+        view.message.edit.assert_awaited_once_with(content="Search for *fil\\*m* expired. Search again to pick a title.", embed=None, view=None)
+        gone = _interaction()
+        await view.children[-1].callback(gone)
+        gone.response.edit_message.assert_awaited_once_with(content="Search cancelled.", embed=None, view=None)
+
+        # !play_search sends the same list and dropdown as the slash command
+        cog = pl.PlaylistCommands.__new__(pl.PlaylistCommands)
+        cog.bot, cog.vlc = types.SimpleNamespace(get_cog=lambda name: None), mock.Mock()
+        cog._get_playlist_items = lambda: [item for _, item in results]
+        ctx = types.SimpleNamespace(author=types.SimpleNamespace(id=1), send=mock.AsyncMock())
+        await pl.PlaylistCommands.play_search.callback(cog, ctx, query="film")
+        sent = ctx.send.call_args.kwargs
+        assert len(sent["view"].children[0].options) == 25 and sent["view"].message is ctx.send.return_value
+        assert "45 matches" in sent["embed"].description and "top 25 of 45" in sent["embed"].footer.text
 
     asyncio.run(run())
 

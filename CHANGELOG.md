@@ -1,3 +1,13 @@
+## 1.45.0 - 2026-12-31
+
+### Changed
+- **Play in order**: the shuffle suggestion after playing an episode names the next episode, and its button says "Play in order" instead of "Turn off shuffle".
+- **What's queued is named**: when something is in the queue, the reply after playing a title says what's up next.
+- **`!play_search` has a dropdown**: several matches show the same list and dropdown as `/playlist play-search`, instead of asking for a number in chat.
+- **Pickers turn into the result**: picking from a search, suggestion, genre list or roulette replaces the picker with what's playing, in place of a second message under a dead list. If it can't play, or you cancel at the schedule warning, the picker comes back.
+- Pickers and the shuffle button respond right away, before waiting for VLC.
+- Cancel is grey instead of red, and a cancelled or expired picker says so instead of leaving disabled controls.
+
 ## 1.44.1 - 2026-12-30
 
 ### Fixed

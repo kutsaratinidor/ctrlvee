@@ -1,4 +1,4 @@
-"""Runnable self-check for the "Turn off shuffle" button after playing an episode.
+"""Runnable self-check for the "Play in order" button after playing an episode.
 
 Run from the repo root:  python tests/test_shuffle_suggestion.py
 """
@@ -41,7 +41,7 @@ def make_cog(shuffle=True, queued=None):
 def interaction(user=1):
     return types.SimpleNamespace(
         user=types.SimpleNamespace(id=user), edit_original_response=mock.AsyncMock(), followup=types.SimpleNamespace(send=mock.AsyncMock()),
-        response=types.SimpleNamespace(send_message=mock.AsyncMock(), defer=mock.AsyncMock()))
+        response=types.SimpleNamespace(send_message=mock.AsyncMock(), edit_message=mock.AsyncMock()))
 
 
 async def play(cog, item):
@@ -61,7 +61,7 @@ async def main():
     assert (await play(cog, items[1]))[1] is None
     cog.vlc.up = True
     text, view = await play(cog, items[1])
-    assert "Shuffle is on" in text and [b.label for b in view.children] == ["Turn off shuffle"]
+    assert "Shuffle is on" in text and [b.label for b in view.children] == ["Play in order"] and "Frieren - 02" in text
 
     # Someone else, someone outside the room, and a VLC that's down change nothing
     other = interaction(user=2)
@@ -75,6 +75,8 @@ async def main():
     down = interaction()
     await view.turn_off.callback(down)
     assert "Could not" in down.followup.send.call_args.args[0] and not view.is_finished()
+    down.response.edit_message.assert_awaited_once_with(view=view)
+    assert view.turn_off.label == "Play in order" and not view.turn_off.disabled  # Ready for another try
     cog.vlc.up = True
 
     i = interaction()
@@ -82,6 +84,12 @@ async def main():
         await view.turn_off.callback(i)
     done = i.edit_original_response.call_args.kwargs
     assert not cog.vlc.random and done["view"] is None and "Frieren - 02" in done["content"] and "10 minutes" in done["content"], done
+
+    # With something queued, that's named instead, unless it's the item that was just played
+    queue = {"5": {"item_id": "5", "item_name": "Up (2009).mkv", "queue_order": 1}}
+    cog, items = make_cog(queued=queue)
+    assert await play(cog, items[1]) == ("Loading\nUp next from the queue: **Up (2009)**", None)
+    assert await play(cog, items[4]) == ("Loading", None)
 
     # Queued meanwhile, which paused shuffle: it stays off after the queue, and the queue is up next
     cog, items = make_cog()
@@ -94,10 +102,8 @@ async def main():
     assert "Up (2009)" in i.edit_original_response.call_args.kwargs["content"]
 
     # Unused, the suggestion goes away
+    cog, items = make_cog()
     _, view = await play(cog, items[1])
-    if view is None:
-        cog.vlc.random = True
-        _, view = await play(cog, items[1])
     view.message = mock.Mock(edit=mock.AsyncMock())
     await view.on_timeout()
     view.message.edit.assert_awaited_once_with(content="Loading", view=None)

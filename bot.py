@@ -461,7 +461,7 @@ _autosave_stop = threading.Event()
 
 # Import cogs
 from src.cogs.playback import PlaybackCommands
-from src.cogs.playlist import PlaylistCommands, PlaylistView, SearchResultsView
+from src.cogs.playlist import PlaylistCommands, PlaylistView, SearchResultsView, bold_name
 from src.cogs.scheduler import Scheduler, PH_TZ, embed_info
 from src.cogs.schedule_form import RemoveView, ScheduleForm, playlist_titles, search_titles
 from src.cogs.watch import WatchCommands, _write_env_watch_folders, build_watch_remove_picker
@@ -3440,8 +3440,7 @@ async def playlist_play_search(interaction: discord.Interaction, query: str):
             return
         if playback_cog:
             playback_cog._seat_playback_owner(interaction.user, item_id)
-        pretty = MediaUtils.clean_filename_for_display(item.get('name', ''), max_length=120)
-        await _reply_loading(interaction, item, f"Loading item #{playlist_num}: {pretty}")
+        await _reply_loading(interaction, item, f"Playing {bold_name(item)}")
         if playback_cog and hasattr(playback_cog, '_announce_now_playing'):
             try:
                 await playback_cog._announce_now_playing('command', item, playlist_num)
@@ -3449,32 +3448,8 @@ async def playlist_play_search(interaction: discord.Interaction, query: str):
                 logger.debug(f"Slash /playlist play-search announcement fallback: {e}")
         return
 
-    # Multiple results: show a dropdown picker via PlaySearchView
-    view = playlist_cog.make_play_search_view(interaction.user.id, results)
-    embed = discord.Embed(
-        title="Play Search Results",
-        description=f"**{len(results)} matches** for *{query}* — pick an item to play.",
-        color=discord.Color.blurple(),
-    )
-    shown = results[:playlist_cog.SEARCH_PICKER_CAP]  # must match the dropdown's cap
-    preview_lines = []
-    for playlist_num, item in shown:
-        name = MediaUtils.clean_filename_for_display(item.get('name', ''), max_length=60)
-        preview_lines.append(f"`#{playlist_num}` {name}")
-    # Names are capped at 60 chars, so a line is at most ~70: 12 lines fit a 1024-char field
-    # and the 25-option cap needs 3 fields at most, well under the 6000-char embed total.
-    for start in range(0, len(preview_lines), 12):
-        embed.add_field(
-            name=f"Top {len(shown)} results" if start == 0 else "\u200b",
-            value="\n".join(preview_lines[start:start + 12]),
-            inline=False,
-        )
-    if len(results) > len(shown):
-        embed.set_footer(text=f"Showing top {len(shown)} of {len(results)} — refine your query for more")
-    else:
-        embed.set_footer(text="Select an item from the dropdown below")
-    await _reply(interaction, embed=embed, view=view)
-    view.message = await interaction.original_response()
+    reply = playlist_cog.play_search_reply(interaction.user.id, query, results)
+    reply["view"].message = await _reply(interaction, **reply)
 
 
 @playlist_group.command(name="genre", description="List the playlist's movies in a genre to play or queue next")

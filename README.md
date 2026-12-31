@@ -421,7 +421,7 @@ Prefix shown as `!` below; replace with your configured `DISCORD_COMMAND_PREFIX`
 - `!rewind [seconds]`, `!forward [seconds]`
 - `!seek <timestamp>` (`h:mm:ss`, `mm:ss` or seconds; rejected if past the end of the current item)
 - `!play_num <number>`
-- `!shuffle`, `!shuffle_on`, `!shuffle_off`. Playing an episode by number or search (prefix, slash or a picker) while shuffle is on adds a **Turn off shuffle** button to the reply for 10 minutes, for whoever played it. It only shows when the next playlist item is from the same series.
+- `!shuffle`, `!shuffle_on`, `!shuffle_off`. Playing an episode by number or search (prefix, slash or a picker) while shuffle is on names the next episode and adds a **Play in order** button that turns shuffle off, for 10 minutes and only for whoever played it. It only shows when the next playlist item is from the same series. If something is queued, the reply names that instead.
 - `!speed <rate|preset>` (resets to 1.0 when a new item starts)
 - `!speedstatus`
 
@@ -429,7 +429,7 @@ Prefix shown as `!` below; replace with your configured `DISCORD_COMMAND_PREFIX`
 
 - `!list`
 - `!search <query>`
-- `!play_search <query>` — shows a picker when multiple results are found; plays directly if only one match
+- `!play_search <query>` — shows a dropdown when multiple results are found (same as `/playlist play-search`); plays directly if only one match
 - When a search (`!search`, `!play_search`, `/playlist search`, `/playlist play-search`) finds nothing, the bot suggests up to 5 close titles from the playlist, with dropdowns to play or queue one. It compares spelling (`three colours red` finds Three Colors: Red) and Radarr's alternate titles, so a movie's original or foreign name works too. If that finds nothing, it asks TMDB.
 - When there's nothing to suggest either and requests are set up, the reply offers **Request movie** and **Request series** buttons. They open the same picker as `/request`; from another channel, the picker is posted in `REQUEST_CHANNEL_ID` with a link to it.
 - `!genre [genre]` (alias `genres`), or `/playlist genre` — the playlist's movies in a genre, 20 per page, with a picker to play one. Leave the genre out to see every genre and how many movies it has; part of a name works (`!genre sci`). Slash autocompletes the genre.
